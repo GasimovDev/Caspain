@@ -108,5 +108,5 @@ It uses the same monthly quota as the new images.
 ## What it costs
 
 - Copernicus is free up to 10,000 processing units a month. The worker stops at 9,000 and goes on the next month.
-  New images need about 5,500.
+  New images need about 6,500.
 - Railway charges for the running services and for storage. See [Railway's prices](https://railway.com/pricing).
