@@ -8,9 +8,9 @@ Safe to call on every server start, on every scheduler pass and from the
 from __future__ import annotations
 
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 
-from src.storage.db import CaspianDatabase
+from src.storage.db import LOCK_REFRESH, Database
 from src.infrastructure.assets import build_asset_catalog
 from src.pipeline.oil_gas_risk import OilGasRiskEngine
 
@@ -18,24 +18,14 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(mess
 logger = logging.getLogger("BootstrapOrchestrator")
 
 
-def run_full_refresh(db: Optional[CaspianDatabase] = None) -> Dict[str, Any]:
-    db = db or CaspianDatabase()
-
-    # Serialize the entire refresh cycle: the background scheduler and the
-    # /admin/refresh endpoint share the same SQLite connection, and concurrent
-    # multi-statement writes surface as sqlite3 SQLITE_MISUSE errors.
-    with db.locked():
-        return _run_full_refresh_locked(db)
-
-
-def _run_full_refresh_locked(db: CaspianDatabase) -> Dict[str, Any]:
-    catalog = build_asset_catalog()
-    db.delete_infrastructure_except([asset["asset_id"] for asset in catalog])
-    for asset in catalog:
-        db.upsert_infrastructure(asset)
-    db.commit()
-
-    risk_result = OilGasRiskEngine(db).recompute_all()
+def run_full_refresh(db: Database) -> Dict[str, Any]:
+    # The worker and /admin/refresh may both ask for this at the same time.
+    with db.transaction(lock=LOCK_REFRESH):
+        catalog = build_asset_catalog()
+        db.delete_infrastructure_except([asset["asset_id"] for asset in catalog])
+        for asset in catalog:
+            db.upsert_infrastructure(asset)
+        risk_result = OilGasRiskEngine(db).recompute_all()
 
     stats = db.stats()
     logger.info(f"Refresh complete: {stats['incidents']} incidents, "

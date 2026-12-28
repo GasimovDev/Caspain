@@ -17,7 +17,7 @@ import logging
 import threading
 from typing import Optional, Callable
 
-from src.storage.db import CaspianDatabase
+from src.storage.db import Database, open_database
 from src.pipeline.bootstrap import run_full_refresh
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
@@ -29,7 +29,7 @@ DEFAULT_INTERVAL_SECONDS = int(os.environ.get("REFRESH_INTERVAL_SECONDS", "3600"
 class CaspianScheduler:
     """Background loop that refreshes the operational store periodically."""
 
-    def __init__(self, db: CaspianDatabase, interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
+    def __init__(self, db: Database, interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
                  refresh_fn: Callable[[], None] = None):
         self.db = db
         self.interval = max(60, int(interval_seconds))
@@ -68,16 +68,6 @@ class CaspianScheduler:
             self._thread.join(timeout=2.0)
 
 
-_scheduler: Optional[CaspianScheduler] = None
-
-
-def global_scheduler(db: Optional[CaspianDatabase] = None) -> CaspianScheduler:
-    global _scheduler
-    if _scheduler is None:
-        _scheduler = CaspianScheduler(db or CaspianDatabase())
-    return _scheduler
-
-
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Caspian AI pipeline background scheduler")
@@ -87,7 +77,7 @@ if __name__ == "__main__":
                         help="Run a single refresh then exit instead of looping.")
     args = parser.parse_args()
 
-    db = CaspianDatabase()
+    db = open_database()
     print("=== CASPIAN AI BACKGROUND AUTOMATION SCHEDULER ===")
     if args.run_once:
         result = run_full_refresh(db)

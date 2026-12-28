@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 
 from src.infrastructure.assets import build_asset_catalog, haversine_km
-from src.storage.db import CaspianDatabase
+from src.storage.db import Database
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
 logger = logging.getLogger("OilGasRiskEngine")
@@ -79,8 +79,8 @@ def forecast_arrival_days(
 class OilGasRiskEngine:
     """Scores every active incident against the full Caspian asset catalog."""
 
-    def __init__(self, db: Optional[CaspianDatabase] = None):
-        self.db = db or CaspianDatabase()
+    def __init__(self, db: Database):
+        self.db = db
 
     def score_incident(self, incident: Dict[str, Any]) -> List[Dict[str, Any]]:
         incident_id = incident["incident_id"]
@@ -139,15 +139,15 @@ class OilGasRiskEngine:
 
     def recompute_all(self) -> Dict[str, Any]:
         # Every score is recomputed, so none may survive from an older forecast.
-        self.db.conn.execute("DELETE FROM risk_scores")
+        self.db.clear_risk_scores()
         scored, total_rows = 0, 0
         for inc in self.db.all_incidents():
             try:
-                rows = self.score_incident(inc)
+                with self.db.transaction():
+                    rows = self.score_incident(inc)
             except Exception as exc:  # one bad record must not stop the others
                 logger.error(f"Could not score {inc['incident_id']}: {exc!r}")
                 continue
             scored += bool(rows)
             total_rows += len(rows)
-        self.db.commit()
         return {"incidents_scored": scored, "risk_rows": total_rows}

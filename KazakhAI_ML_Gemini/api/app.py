@@ -25,13 +25,14 @@ for p in (str(project_root), str(project_root / "src")):
 
 from api.auth import require_admin_key  # noqa: E402
 from api.responses import not_available  # noqa: E402
+from src.storage.db import open_database  # noqa: E402
 from src.pipeline.scheduler import DEFAULT_INTERVAL_SECONDS as DEFAULT_REFRESH_INTERVAL_SECONDS  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
 logger = logging.getLogger("LogicAPI_Server")
 
 # --------------------------------------------------------------------------
-# SQLite data-store bootstrap & analysis engines (imported lazily below)
+# Storage and background refresh
 # --------------------------------------------------------------------------
 _db = None
 _scheduler = None
@@ -41,8 +42,7 @@ def _get_db():
     global _db
     with _db_lock:
         if _db is None:
-            from src.storage.db import CaspianDatabase
-            _db = CaspianDatabase()
+            _db = open_database()
         return _db
 
 
@@ -67,13 +67,13 @@ def _run_refresh_with_weather() -> Dict[str, Any]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("Logic API starting - bootstrapping SQLite operational store...")
+    logger.info("Logic API starting.")
     global _scheduler
-    # Opening the database deletes demo rows. If that fails, the server must not start.
+    # Without its database the server must not start.
     db = _get_db()
     try:
         _run_refresh()
-        logger.info("SQLite operational store ready.")
+        logger.info("Database ready.")
     except Exception as exc:  # the scheduler tries again right away
         logger.error(f"Startup refresh failed: {exc}")
     # The first pass runs immediately and collects the weather, so a slow weather
@@ -138,7 +138,7 @@ def check_health() -> Dict[str, Any]:
         "project": "khudaferin",
         "api_version": API_VERSION,
         "region_coverage": "Caspian Sea Basin (EPSG:4326)",
-        "storage_backend": "SQLite (dependency-free operational store)",
+        "storage_backend": "PostgreSQL",
         "active_models": {
             "slick_detection": "not_available",
             "drift_forecast": "not_available",
@@ -226,7 +226,7 @@ def get_incident_detail(incident_id: str) -> Dict[str, Any]:
         "incident": incident,
         "forecasts": db.forecasts_for(incident_id),
         "risk_scores": db.risk_scores(incident_id),
-        "energy_impact": db.energy_impacts(incident_id),
+        "energy_impact": [],  # not measured yet
     }
 
 
@@ -377,10 +377,7 @@ def timeline(
 @app.get("/api/v1/weather", summary="Weather history records")
 def weather_history(limit: int = Query(default=100, ge=1, le=1000)) -> Dict[str, Any]:
     db = _get_db()
-    rows = db.conn.execute(
-        "SELECT * FROM weather_history ORDER BY observed_at DESC LIMIT ?", (limit,)
-    ).fetchall()
-    return {"status": True, "data_type": "weather_history", "records": [dict(r) for r in rows]}
+    return {"status": True, "data_type": "weather_history", "records": db.weather(limit)}
 
 
 # ===========================================================================
