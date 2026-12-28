@@ -16,6 +16,10 @@ draft until you press **Deploy**. Its buttons may be named a little differently 
 
 ## 1. Before you start
 
+- A Railway account on the **Hobby** plan or higher. The 30-day trial is enough for a first test, if the account is
+  verified through GitHub; without that there is no bucket and little internet access. The **Free** plan does not
+  work, because it puts quiet services to sleep and the worker is quiet between its searches
+  ([Railway's plans](https://docs.railway.com/pricing/free-plan)).
 - A free account at [dataspace.copernicus.eu](https://dataspace.copernicus.eu), and an OAuth client made in its
   [Sentinel Hub dashboard](https://shapps.dataspace.copernicus.eu/dashboard/) under **User settings**. It has two
   parts, a client ID and a client secret. The secret is shown only once. Choose **Never expire**, or note the
@@ -119,4 +123,9 @@ It uses the same monthly quota as the new images.
 
 - Copernicus is free up to 10,000 processing units a month. The worker stops at 9,000 and goes on the next month.
   New images need about 6,500.
-- Railway charges for the running services and for storage. See [Railway's prices](https://railway.com/pricing).
+- Railway's Hobby plan costs $5 a month and includes $5 of use. In a test the worker needed 125 MB of memory while
+  waiting and up to 300 MB while storing an image, and the API about 115 MB. With the database that is roughly $4 to
+  $5 a month at the prices of December 2026. Files cost $0.015 per GB a month, so a year of images adds less than $1
+  a month. See [Railway's prices](https://railway.com/pricing). An
+  [email alert](https://docs.railway.com/pricing/cost-control) warns you before it gets expensive. A hard limit also
+  stops the backend and closes the bucket when it is reached.
