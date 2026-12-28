@@ -35,16 +35,19 @@ Oil smooths the small waves, so less radar comes back and the place looks dark. 
 ([`src/detection/`](KazakhAI_ML_Gemini/src/detection)) has fixed rules and no training:
 
 1. It averages the grain of the image and compares each point with the sea in the 12 km around it.
-2. It outlines places of 1 km² and more that are clearly darker, by at least 2.5 dB on average (a little over half
-   of the radar signal comes back).
+2. It outlines places from 1 to 300 km² and up to 6 km wide that are clearly darker, by at least 2.5 dB on average
+   (a little over half of the radar signal comes back).
 3. It leaves out sea where nobody can judge: closer than 3 km to the shore, right beside land that has come out of
-   the water since the sea mask was made, under ice, in wind under 2 or over 12 m/s, and in large calm areas. Wind
+   the water since the sea mask was made, under ice, in wind under 2 or over 12 m/s, and in large calm areas (more
+   than half of the 12 km around is dark, or the sea sends back less than -26 dB). Places without data count too. Wind
    and ice come from NOAA's weather model for the hour of the image.
 4. It gives each patch a score from 0 to 100, which sorts them. The score is not a chance of being oil.
 
 An image without a patch is `nothing_found` if at least half of its sea could be judged, and `not_reliable` if not.
-Small spills, thin oil, oil close to the shore and oil in very calm water are not found. Calm streaks, currents and
-algae can look like oil. To look at a result yourself, with the settings of the worker:
+Small spills, thin oil, spills wider than 6 km, oil close to the shore or right beside a large bright area, and oil in
+very calm water are not found. Calm streaks, currents and algae can look like oil. On the 8 fairest
+test images there were 3.4 patches per image, and 2.6 of those did not look like oil when checked by hand. The plan of
+step 3 has all the numbers. To look at a result yourself, with the settings of the worker:
 
 ```bash
 python tools/draw_check.py <image id> <folder>    # in KazakhAI_ML_Gemini/, draws the outlines on the radar image

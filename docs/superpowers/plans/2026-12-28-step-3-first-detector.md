@@ -42,9 +42,9 @@ Oil makes the sea smoother, so less radar comes back and the place looks dark. T
 
 1. **Take out the grain.** Radar images are grainy, so it averages small squares of 240 m.
 2. **Compare with the neighbours.** Each point is compared with the usual brightness of the sea in a 12 km square around it.
-3. **Outline.** It joins points that send back at least 30% less signal (1.5 dB) than the sea around them. One place inside must send back less than half (3 dB).
-4. **Leave out what nobody can judge.** The first 3 km from the shore, places with ice, wind under 2 or over 12 m/s, and large calm areas.
-5. **Drop the small ones.** A patch must be at least 1 km².
+3. **Outline.** It joins points that send back at least 30% less signal (1.5 dB) than the sea around them. One place inside must send back less than half (3 dB), and the average must be at least 44% less (2.5 dB).
+4. **Leave out what nobody can judge.** The first 3 km from the shore, places right beside land that is newer than our map, places with ice, wind under 2 or over 12 m/s, and large calm areas.
+5. **Drop the small and the huge ones.** A patch must have between 1 and 300 km² and be at most 6 km wide.
 6. **Give a score.** Five things count equally: how dark it is, how alone it stands, how long and thin it is, how good the wind is, and its size. The score sorts the list. It is not a chance of being oil.
 7. **Give the image a result.** With at least one patch it is “possible slicks”. With none, it is “nothing found” if at least half of the sea could be checked, and “not reliable” if less.
 
@@ -167,3 +167,66 @@ Files: `frontend_integ.md`, `README.md`, `docs/deploy-railway.md`, the design do
 - **The wind is a model, not a measurement.** For the slick of 16 August one model says 1.4 to 3.4 m/s and another 4 to 5 m/s. A slick near the limit of 2 m/s can be left out by mistake.
 - **Winter in the north.** Under ice nothing can be checked, so from about December to March most northern images will say “not reliable”.
 - **The weather files come late or not at all.** Then the image waits and is tried again. After two days it gets “failed” with that reason, and never a guess.
+
+## Result
+
+Built on 28 December 2026. The detector went through three versions, and the numbers of all three are below. The live backend runs `dark-patch-3`.
+
+**The slicks of August 2025.** I compared the outlines with the maps that space agencies published then. The goal was to touch the published slick on both days, and all three versions do.
+
+| Day | What the backend finds of the published slick | Share of the published area within 1 km of ours |
+| --- | --- | --- |
+| 16 August, 02:43 UTC | 3 pieces, 49 km², all within 1 km of the published line. Two of them have the highest and the fourth highest score of all 62 patches from the 11 images of these two days | 41% |
+| 17 August, 14:30 UTC | The patch of 52 km² off Aktau | 43% |
+
+More than half of the published slick is not found, mostly its faint parts. The published maps call themselves preliminary.
+
+**Two finds that are not on those maps.** In the image of 16 August, 02:44 UTC, there is a very dark patch of 46 km² near Oil Rocks (40.45 N, 50.55 E) with a ship or platform in it, and one of 23 km² between platforms at 40.55 N, 50.27 E. They look like oil to me, but nobody has confirmed that.
+
+**How often it is wrong.** I looked at every patch by hand, with a rule written down before I looked: “likely” is a narrow or sharply edged dark shape that stands alone or starts at a ship or platform.
+
+| Images | Version | Patches | Likely | Cannot tell | Unlikely | Unlikely per image |
+| --- | --- | --- | --- | --- | --- | --- |
+| 24 from April, July and October 2026 | 1 | 206 | 6 | 22 | 178 | 7.4 |
+| The same 24 | 2 | 61 | 6 | 17 | 38 | 1.6 |
+| The same 24 | 3 | 67 | 6 | 17 | 44 | 1.8 |
+| 8 fresh ones from May and September 2026 | 2 | 20 | 0 | 5 | 15 | 1.9 |
+| The same 8 | 3 | 27 | 0 | 6 | 21 | 2.6 |
+
+The six likely ones are all in the images of 11 October 2026 around the platforms near Baku. The 8 fresh images give the fairest number, because I chose the rules of version 2 while looking at the 24. With about 90 images a month, expect about 230 patches a month that a person will probably reject. Step 6 has to bring that down.
+
+**What changed between the versions**
+
+1. Version 1 had too many false patches. Version 2 also asks for 2.5 dB on average inside a patch, and leaves out patches right beside a bright area of 1 km² or more. That is land that has come out of the water since our map of 2021.
+2. The reviewer found that version 2 missed slicks wider than about 2.5 km, although this plan promises 6 km. A dark area over a fifth of the 12 km square made its surroundings count as calm water. In version 3 it is half, which is what a slick of 6 km fills. This found the two patches near Oil Rocks, and it costs 0.4 more patches per image.
+
+**The review.** One fresh reviewer read the whole code and found nothing critical and three important points. All three are fixed:
+
+- Slicks wider than 2.5 km, as above.
+- An image with only 4% data said “nothing found, 100% checked”. Now missing data counts as sea that nobody judged, and `left_out` has `no_data`.
+- The largest possible image needed more memory than I had tested. Now the whole check is tested at that size and needs 594 MB.
+
+**Decisions I made while building**
+
+| Decision | What it costs if it is wrong |
+| --- | --- |
+| Surroundings darker than -26 dB count as calm water, a rule this plan did not have | A slick in very quiet water is reported as “could not be judged” |
+| The 3 km from the shore are measured from the mainland and from islands of 10 km² and more, not from platforms and small islands | More false patches near small islands |
+| Weather on land squares is replaced by the weather of the nearest sea | The wind right at the coast is a little less exact |
+| A weather service that is down counts as “not ready yet”, for up to 48 hours | A wrong address would show as failed only after two days. The reason is visible before |
+| The newest image is checked first | After a long pause old images wait longest |
+| When the image store is away, the check waits and uses up no attempt | None seen |
+| The number of a patch is never used again | A link to a patch stops working when its image is checked again |
+| An image that was not checked has `possible_slicks: null`, not an empty list, and a check that was given up says `failed` | The frontend must handle both. The guide says so |
+| April had only 1 image on the chosen days and July 4, so I took the first 8 images from the 10th of each month | The images are less spread over the month |
+
+**Small faults I left for later.** None of them loses an image.
+
+- If the weather index is there but its file is not, one of three attempts is used up.
+- If the image store lists files but does not deliver them for more than 71 minutes, that check is given up until someone starts it again with `--from` and `--to`.
+- If the worker is stopped at the wrong second, that check waits for an hour.
+- The two days for missing weather also run while the worker is off.
+- The weather file is not asked whether it holds the field we wanted. That matters only if NOAA’s index does not fit its file.
+- An address with a NUL character in it answers 500 instead of 404.
+- An image without a single point of data says wind 0 instead of nothing.
+- Old images are not checked again by themselves when the detector changes. Step 6 needs that.

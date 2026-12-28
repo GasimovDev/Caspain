@@ -14,7 +14,7 @@ the [main README](../README.md). The full API contract is in [`frontend_integ.md
 | `src/images/radar.py` | Downloads an image as calibrated VV and VH in decibels | In use |
 | `src/images/files.py` | Keeps image files in a bucket or a folder | In use |
 | `src/detection/check.py` | Looks for possible slicks in one stored image | In use |
-| `src/detection/detector.py` | The rules that outline dark patches | In use, version `dark-patch-2` |
+| `src/detection/detector.py` | The rules that outline dark patches | In use, version `dark-patch-3` |
 | `src/detection/conditions.py` | Wind and ice at the hour of an image, from NOAA | In use |
 | `src/storage/` | PostgreSQL storage and its table changes (`migrations/`) | In use |
 | `src/pipeline/bootstrap.py` | Loads the assets and recomputes risk | In use |

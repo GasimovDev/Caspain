@@ -99,7 +99,8 @@ OUTLINE = {"type": "MultiPolygon", "coordinates": [[[[51.0, 42.0], [51.1, 42.0],
 
 def result(name, scores=()):
     return CheckResult(
-        result=name, checkable_share=0.56, left_out={"shore": 0.02, "ice": 0.0, "wind": 0.0, "calm_water": 0.42},
+        result=name, checkable_share=0.55, left_out={"shore": 0.02, "ice": 0.0, "wind": 0.0, "calm_water": 0.4,
+                                                                "no_data": 0.03},
         wind_low_ms=3.1, wind_high_ms=5.2, weather_source="NOAA GFS, run of 2025-08-16 00:00 UTC, hour 3",
         detector="test-1", patches=[PossibleSlick(outline=OUTLINE, centre_lat=42.05, centre_lon=51.05, area_km2=27.8,
                                                   length_km=26.0, contrast_db=3.5, wind_ms=4.5, score=score)
@@ -130,7 +131,8 @@ def test_image_with_possible_slicks(checked):
     assert datetime.fromisoformat(check.pop("checked_at")) == NOW
     assert check == {
         "state": "done", "result": "possible_slicks", "reason": None, "possible_slick_count": 2,
-        "checkable_share": 0.56, "left_out": {"shore": 0.02, "ice": 0.0, "wind": 0.0, "calm_water": 0.42},
+        "checkable_share": 0.55,
+        "left_out": {"shore": 0.02, "ice": 0.0, "wind": 0.0, "calm_water": 0.4, "no_data": 0.03},
         "wind_low_ms": 3.1, "wind_high_ms": 5.2, "weather_source": "NOAA GFS, run of 2025-08-16 00:00 UTC, hour 3",
         "detector": "test-1"}
     first, second = body["possible_slicks"]

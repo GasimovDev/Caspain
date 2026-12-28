@@ -132,7 +132,7 @@ It uses the same monthly quota as the new images.
   New images need about 6,500.
 - Railway's Hobby plan costs $5 a month and includes $5 of use. In a test the worker needed 125 MB of memory while
   waiting, up to 300 MB while storing an image and up to 600 MB for a few seconds while looking through one, and the
-  API about 115 MB. Give the worker a limit of at least 1 GB. With the database that is roughly $4 to
+  API about 125 MB. Give the worker a limit of at least 1 GB. With the database that is roughly $4 to
   $5 a month at the prices of December 2026. Files cost $0.015 per GB a month, so a year of images adds less than $1
   a month. See [Railway's prices](https://railway.com/pricing). An
   [email alert](https://docs.railway.com/pricing/cost-control) warns you before it gets expensive. A hard limit also

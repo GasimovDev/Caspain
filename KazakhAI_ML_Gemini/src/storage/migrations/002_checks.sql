@@ -9,7 +9,7 @@ CREATE TABLE image_checks (
     started_at TIMESTAMPTZ,
     last_error TEXT,
     result TEXT CHECK (result IN ('possible_slicks', 'nothing_found', 'not_reliable')),
-    checkable_share DOUBLE PRECISION,       -- of the sea in the image, 0 to 1
+    checkable_share DOUBLE PRECISION,       -- of the watched sea in its outline, 0 to 1
     left_out JSONB,                         -- the rest of it, by reason
     wind_low_ms DOUBLE PRECISION,
     wind_high_ms DOUBLE PRECISION,
