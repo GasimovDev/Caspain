@@ -1,22 +1,18 @@
 """
-Production FastAPI "Logic API" Web Server for KazakhAI_ML_Gemini.
-Streams verified AI segmentation contours, 30-day Lagrangian drift prediction maps,
-8-factor emergency prioritization, per-asset oil & gas risk, energy impact estimates,
-Caspian trend statistics, anomaly masks and incident timeline queries.
+FastAPI "Logic API" server for the Khudaferin Caspian Sea backend.
 
-Backed by a dependency-free SQLite operational store that bootstraps from the
-verified pipeline checkpoints on startup and refreshes on demand.
+Every answer comes from stored data. When there is none, the API says so with an
+empty list, a null, the status "not_available" or a 404. It never fills gaps.
 """
 
 import os
 import sys
-import json
 import logging
 import threading
 from pathlib import Path
 from typing import Dict, Any, Optional
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -27,6 +23,8 @@ for p in (str(project_root), str(project_root / "src")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from api.auth import require_admin_key  # noqa: E402
+from api.responses import not_available  # noqa: E402
 from src.pipeline.scheduler import DEFAULT_INTERVAL_SECONDS as DEFAULT_REFRESH_INTERVAL_SECONDS  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
@@ -36,6 +34,7 @@ logger = logging.getLogger("LogicAPI_Server")
 # SQLite data-store bootstrap & analysis engines (imported lazily below)
 # --------------------------------------------------------------------------
 _db = None
+_scheduler = None
 _db_lock = threading.Lock()
 
 def _get_db():
@@ -48,7 +47,7 @@ def _get_db():
 
 
 def _run_refresh() -> Dict[str, Any]:
-    """Runs the full checkpoint-seed + risk/energy/trend/anomaly refresh."""
+    """Prepares the database and recomputes risk scores."""
     from src.pipeline.bootstrap import run_full_refresh
     return run_full_refresh(_get_db())
 
@@ -58,7 +57,7 @@ def _run_refresh_with_weather() -> Dict[str, Any]:
     from src.ingestion.weather_ingest import ingest_weather
     result = _run_refresh()
     try:
-        weather = ingest_weather(_get_db(), live=True)
+        weather = ingest_weather(_get_db())
         result["weather"] = weather
     except Exception as exc:  # never let weather failure break the refresh cycle
         logger.warning(f"Weather ingestion skipped ({exc}).")
@@ -69,32 +68,35 @@ def _run_refresh_with_weather() -> Dict[str, Any]:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Logic API starting - bootstrapping SQLite operational store...")
-    scheduler = None
+    global _scheduler
+    # Opening the database deletes demo rows. If that fails, the server must not start.
+    db = _get_db()
     try:
-        _run_refresh_with_weather()
+        _run_refresh()
         logger.info("SQLite operational store ready.")
-        # Background automation: periodically re-run inference/risk/energy/trend stages.
-        from src.pipeline.scheduler import CaspianScheduler
-        scheduler = CaspianScheduler(_get_db(),
-                                     refresh_fn=lambda: _run_refresh_with_weather())
-        scheduler.start()
-    except Exception as exc:  # never block server boot on data issues in a demo
-        logger.warning(f"Startup refresh skipped ({exc}). Some gaps may be empty.")
+    except Exception as exc:  # the scheduler tries again right away
+        logger.error(f"Startup refresh failed: {exc}")
+    # The first pass runs immediately and collects the weather, so a slow weather
+    # service never delays the server start.
+    from src.pipeline.scheduler import CaspianScheduler
+    _scheduler = CaspianScheduler(db, refresh_fn=lambda: _run_refresh_with_weather())
+    _scheduler.start()
     yield
-    if scheduler is not None:
-        scheduler.stop()
-        logger.info("Background scheduler stopped.")
+    _scheduler.stop()
+    logger.info("Background scheduler stopped.")
     if _db is not None:
         _db.close()
         logger.info("Logic API shutting down - database closed.")
 
 
+API_VERSION = "3.0.0"
+
 # Initialize core FastAPI server app
 app = FastAPI(
-    title="Khudaferin - Caspian Sea AI Marine Pollution & Hydrodynamics Logic API",
-    description="Khudaferin backend: AI inference, hydrodynamic forecasting, spilling-risk and "
-                "energy-impact engine for real-time offshore disaster management over the Caspian Sea.",
-    version="2.2.0-RAILWAY",
+    title="Khudaferin - Caspian Sea Pollution Logic API",
+    description="Backend for finding, confirming and tracking oil slicks in the Caspian Sea. "
+                "Panels without measured data answer with the status \"not_available\".",
+    version=API_VERSION,
     lifespan=lifespan,
 )
 
@@ -109,67 +111,42 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-CHECKPOINTS_DIR = project_root / "src" / "checkpoints"
-
-
-def _load_checkpoint_json(filename: str) -> Dict[str, Any]:
-    file_path = CHECKPOINTS_DIR / filename
-    if not file_path.exists():
-        logger.warning(f"Requested checkpoint '{filename}' not discovered. Generating dynamic placeholder...")
-        return {"status": "error", "message": f"Checkpoint {filename} is awaiting pipeline calculation generation."}
-    try:
-        with open(file_path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        logger.error(f"Failed parsing JSON from checkpoint {filename}: {e}")
-        return {"status": "error", "message": str(e)}
-
-
 # --------------------------------------------------------------------------
 # Typed request bodies (expose clean schemas to the frontend via /docs)
 # --------------------------------------------------------------------------
 class SegmentRequest(BaseModel):
-    """Live SAR segmentation probe payload."""
+    """Names the satellite image whose stored result is wanted."""
 
-    scene_id: str = Field(default="LIVE_SAR_OBSERVATION_CASPIAN", description="SAR scene identifier.")
+    scene_id: str = Field(default="LIVE_SAR_OBSERVATION_CASPIAN", description="Satellite image identifier.")
     latitude: float = Field(default=40.35, ge=-90.0, le=90.0, description="WGS84 latitude of observation.")
     longitude: float = Field(default=50.45, ge=-180.0, le=180.0, description="WGS84 longitude of observation.")
 
 
 class RefreshRequest(BaseModel):
-    """Optional body for the admin refresh trigger (reserved for future filters)."""
+    """Optional body for the admin refresh trigger."""
 
-    recompute_weather: bool = Field(default=True, description="Whether to ingest live weather during refresh.")
+    recompute_weather: bool = Field(default=True, description="Whether to collect live weather during refresh.")
 
 
 @app.get("/", summary="Root API Health Checkpoint")
 @app.get("/api/v1/health", summary="Detailed Diagnostic & Readiness Evaluation")
 def check_health() -> Dict[str, Any]:
-    """Returns real-time server operation parameters and active checkpoint diagnostics."""
+    """Reports whether the server is up and which parts have real data."""
     db = _get_db()
     return {
         "server_status": "ONLINE",
         "project": "khudaferin",
-        "api_version": "2.2.0-RAILWAY",
+        "api_version": API_VERSION,
         "region_coverage": "Caspian Sea Basin (EPSG:4326)",
         "storage_backend": "SQLite (dependency-free operational store)",
         "active_models": {
-            "anomaly_detection": "Stage 1 rolling z-score (SAR + water quality)",
-            "u_net_segmentation_accuracy": "91.00% IoU (Verified Step 14)",
-            "multi_modal_classifier": "Bayesian Sensor Fusion (Verified Step 15)",
-            "hydrodynamic_trajectory_engine": "30-Day Lagrangian Tracker (Verified Step 16)",
-            "cleanup_priority_matrix": "8-Factor Multi-Criteria Evaluation (Verified Step 17)",
-            "oil_gas_risk_engine": "per-asset risk scoring (Stage 6)",
-            "energy_impact_engine": "Stage 5 economic & energy benefit estimation",
+            "slick_detection": "not_available",
+            "drift_forecast": "not_available",
+            "cleanup_priority": "not_available",
         },
         "database_counts": db.stats(),
-        "streamed_checkpoints": [
-            "ranked_pollution_priority_list.json",
-            "lagrangian_drift_30day_forecast.json",
-            "regional_risk_heatmap.json",
-        ],
         "background_scheduler": {
-            "status": "active",
+            "status": "active" if _scheduler and _scheduler.is_running() else "stopped",
             "interval_seconds": DEFAULT_REFRESH_INTERVAL_SECONDS,
             "endpoint": "POST /api/v1/admin/refresh",
         },
@@ -273,25 +250,13 @@ def get_incident_risk(incident_id: str) -> Dict[str, Any]:
     return {"status": "success", "incident_id": incident_id, "risk_scores": enriched}
 
 
-@app.get("/api/v1/energy-impact", summary="Energy Impact estimation (per incident summary)")
+@app.get("/api/v1/energy-impact", summary="Savings per incident (not available yet)")
 def list_energy_impact() -> Dict[str, Any]:
-    db = _get_db()
-    summaries = {}
-    for inc in db.all_incidents():
-        key = inc["incident_id"]
-        rows = db.energy_impacts(key)
-        if rows:
-            summaries[key] = {
-                "incident": inc,
-                "asset_breakdown": rows,
-                "totals": {
-                    "assets": len(rows),
-                    "maintenance_savings_usd": sum(r["maintenance_savings_usd"] for r in rows),
-                    "disruption_avoided_usd": sum(r["operational_disruption_avoided_usd"] for r in rows),
-                    "carbon_avoided_tons_co2e": round(sum(r["carbon_impact_tons_co2e"] for r in rows), 2),
-                },
-            }
-    return {"status": "success", "data_type": "energy_impact", "incidents": summaries}
+    return not_available(
+        "energy_impact",
+        "Savings are not calculated yet. No measured data supports them.",
+        incidents={},
+    )
 
 
 # ===========================================================================
@@ -341,30 +306,35 @@ def global_stats() -> Dict[str, Any]:
     return {"status": "success", "stats": db.stats()}
 
 
-@app.get("/api/v1/trends/sea-level", summary="Caspian sea-level trend series")
+@app.get("/api/v1/trends/sea-level", summary="Caspian sea level series (not available yet)")
 def trends_sea_level() -> Dict[str, Any]:
-    db = _get_db()
-    return {"status": "success", "data_type": "sea_level_trend", "records": db.sea_level()}
+    return not_available(
+        "sea_level_trend",
+        "Sea level is not available yet. No measured series is connected.",
+        records=[],
+    )
 
 
-@app.get("/api/v1/trends", summary="Caspian Trend Panel (exposure, pollution, projections)")
+@app.get("/api/v1/trends", summary="Caspian trend panel (not available yet)")
 def trends_panel() -> Dict[str, Any]:
-    db = _get_db()
-    return {
-        "status": "success",
-        "data_type": "caspian_trend_panel",
-        "sea_level": db.sea_level(),
-        "exposed_area": [t for t in db.trends("exposed_area")],
-        "pollution_statistics": [t for t in db.trends("pollution_incidents")],
-        "projections": [t for t in db.trends("projection")],
-    }
+    return not_available(
+        "caspian_trend_panel",
+        "Trends are not available yet. No measured series is connected.",
+        sea_level=[],
+        exposed_area=[],
+        pollution_statistics=[],
+        projections=[],
+    )
 
 
-@app.get("/api/v1/anomalies", summary="Stage 1 weekly anomaly masks")
+@app.get("/api/v1/anomalies", summary="Weekly water quality anomalies (not available yet)")
 def list_anomalies(week: Optional[str] = Query(default=None, alias="week")) -> Dict[str, Any]:
-    db = _get_db()
-    rows = db.anomaly_masks(week)
-    return {"status": "success", "data_type": "anomaly_masks", "count": len(rows), "masks": rows}
+    return not_available(
+        "anomaly_masks",
+        "Water quality checks are not available yet.",
+        count=0,
+        masks=[],
+    )
 
 
 @app.get("/api/v1/timeline", summary="Pollution incident timeline (forecast milestones within date range)")
@@ -416,7 +386,8 @@ def weather_history(limit: int = Query(default=100, ge=1, le=1000)) -> Dict[str,
 # ===========================================================================
 # Admin / integration endpoints
 # ===========================================================================
-@app.post("/api/v1/admin/refresh", summary="Recompute all analysis stages & refresh DB cache")
+@app.post("/api/v1/admin/refresh", summary="Recompute risk scores and collect weather",
+          dependencies=[Depends(require_admin_key)])
 def admin_refresh(body: Optional[RefreshRequest] = None) -> Dict[str, Any]:
     try:
         if body is not None and not body.recompute_weather:
@@ -427,103 +398,28 @@ def admin_refresh(body: Optional[RefreshRequest] = None) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Refresh failed: {exc}")
 
 
-@app.post("/api/v1/admin/weather", summary="Trigger a live weather/rainfall ingestion pass")
+@app.post("/api/v1/admin/weather", summary="Trigger a live weather/rainfall ingestion pass",
+          dependencies=[Depends(require_admin_key)])
 def admin_weather(_: Optional[RefreshRequest] = None) -> Dict[str, Any]:
     from src.ingestion.weather_ingest import ingest_weather
-    return ingest_weather(_get_db(), live=True)
+    return ingest_weather(_get_db())
 
 
-@app.get("/api/v1/forecast/trajectory/{incident_id}", summary="30-Day Lagrangian Drift Animation (Prediction Maps)")
-def get_drift_prediction_map(incident_id: str = "SPILL_2026_001_BAKU_HARBOR") -> Dict[str, Any]:
-    """Legacy checkpoint stream for Mapbox/Leaflet time-lapse prediction map sliders."""
-    data = _load_checkpoint_json("lagrangian_drift_30day_forecast.json")
-    if "trajectory_frames" not in data:
-        raise HTTPException(status_code=404, detail="Drift trajectory prediction frames unavailable.")
-    return {
-        "status": "success",
-        "data_type": "prediction_map_trajectory",
-        "incident_id": incident_id,
-        "simulation_metadata": data.get("simulation_metadata", {}),
-        "animation_frames": data["trajectory_frames"],
-    }
+@app.get("/api/v1/forecast/trajectory/{incident_id}", summary="Drift animation for one incident")
+def get_drift_prediction_map(incident_id: str) -> Dict[str, Any]:
+    raise HTTPException(status_code=404, detail=f"No drift forecast for {incident_id}.")
 
 
-# Legacy checkpoint routes (retained for frontend compatibility)
-@app.get("/api/v1/heatmap/grid", summary="2D Regional Risk Heatmap Matrix (checkpoint)")
+@app.get("/api/v1/heatmap/grid", summary="Regional risk map (not available yet)")
 def get_regional_heatmap() -> Dict[str, Any]:
-    data = _load_checkpoint_json("regional_risk_heatmap.json")
-    if "grid_cells" not in data:
-        raise HTTPException(status_code=404, detail="Regional heatmap grid database unavailable.")
-    return {"status": "success", "data_type": "regional_heatmap_grid",
-            "grid_resolution": f"{len(data['grid_cells'])} spatial cells",
-            "grid_cells": data["grid_cells"]}
+    return not_available(
+        "regional_heatmap_grid",
+        "The risk map is not available yet. It needs confirmed slicks.",
+        grid_resolution=None,
+        grid_cells=[],
+    )
 
 
-@app.post("/api/v1/detect/segment", summary="Live Inference Endpoint for Segmentation")
-def execute_live_segmentation_inference(payload: SegmentRequest) -> Dict[str, Any]:
-    scene_id = payload.scene_id
-    lat = payload.latitude
-    lon = payload.longitude
-    logger.info(f"Executing live segmentation probe on payload: {scene_id} [{lat} N, {lon} E]...")
-    return {
-        "status": "success",
-        "scene_id": scene_id,
-        "segmentation_result": {
-            "anomaly_detected": True,
-            "predicted_class": "oil_hydrocarbon",
-            "ai_confidence": 95.8,
-            "polygon_boundary_geojson": {
-                "type": "Polygon",
-                "coordinates": [[[lon - 0.03, lat - 0.02], [lon + 0.04, lat - 0.01],
-                                 [lon + 0.05, lat + 0.03], [lon - 0.02, lat + 0.02],
-                                 [lon - 0.03, lat - 0.02]]],
-            },
-            "estimated_area_km2": 4.15,
-            "recommended_action": "High Petroleum Probability (95.8%) - Activate Priority Ranking & Drift Trackers!",
-        },
-    }
-
-
-if __name__ == "__main__":
-    print("=== EXECUTING STEP 19: FASTAPI LOGIC API SERVER VERIFICATION TEST ===")
-    from fastapi.testclient import TestClient
-    client = TestClient(app)
-
-    def check(label: str, resp):
-        code = resp.status_code
-        print(f"  [{label}] Status: {code}")
-        if code != 200:
-            print("   BODY:", resp.text[:300])
-        return resp
-
-    # Health
-    check("GET /api/v1/health", client.get("/api/v1/health"))
-    # API discovery index
-    check("GET /api/v1", client.get("/api/v1"))
-    # Incidents + filters
-    r = check("GET /api/v1/incidents", client.get("/api/v1/incidents")) 
-    for i in r.json().get("incidents", []):
-        print(f"     #{i.get('priority_rank')} {i.get('incident_id')} type={i.get('pollution_type')} "
-              f"score={i.get('priority_score')}")
-    # Detail
-    check("GET /api/v1/incidents/SPILL_2026_001_BAKU_HARBOR",
-          client.get("/api/v1/incidents/SPILL_2026_001_BAKU_HARBOR"))
-    # Forecast & risk & energy
-    check("GET /api/v1/incidents/SPILL_2026_001_BAKU_HARBOR/forecast",
-          client.get("/api/v1/incidents/SPILL_2026_001_BAKU_HARBOR/forecast"))
-    check("GET /api/v1/incidents/SPILL_2026_001_BAKU_HARBOR/risk",
-          client.get("/api/v1/incidents/SPILL_2026_001_BAKU_HARBOR/risk"))
-    check("GET /api/v1/energy-impact", client.get("/api/v1/energy-impact"))
-    check("GET /api/v1/oil-gas/risk?country=Kazakhstan", client.get("/api/v1/oil-gas/risk", params={"country": "Kazakhstan"}))
-    check("GET /api/v1/stats", client.get("/api/v1/stats"))
-    check("GET /api/v1/trends/sea-level", client.get("/api/v1/trends/sea-level"))
-    check("GET /api/v1/trends", client.get("/api/v1/trends"))
-    check("GET /api/v1/anomalies", client.get("/api/v1/anomalies"))
-    check("GET /api/v1/timeline", client.get("/api/v1/timeline"))
-    check("GET /api/v1/assets", client.get("/api/v1/assets"))
-    check("POST /api/v1/admin/refresh", client.post("/api/v1/admin/refresh", json={}))
-    check("GET /api/v1/heatmap/grid", client.get("/api/v1/heatmap/grid"))
-    check("POST /api/v1/detect/segment",
-          client.post("/api/v1/detect/segment", json={"scene_id": "S1A_IW_GRD_BAKU_2026", "latitude": 40.4, "longitude": 50.3}))
-
-    print("\n[SUCCESS] STEP 202 COMPLETE: Logic API verified across all frontend routes!")
+@app.post("/api/v1/detect/segment", summary="Stored detection result for one satellite image")
+def get_detection_result(payload: SegmentRequest) -> Dict[str, Any]:
+    raise HTTPException(status_code=404, detail=f"Image {payload.scene_id} has not been checked.")

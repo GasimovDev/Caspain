@@ -12,5 +12,5 @@ pip install -r requirements.txt
 if errorlevel 1 ( echo Dependency install failed & exit /b 1 )
 echo.
 echo  Setup complete! Run the project with:  run.bat
-echo  Full AI verification:                   .venv\Scripts\python verify_ai_engine.py
+echo  Run the tests with:  pip install -r requirements-dev.txt, then python -m pytest -q
 echo.

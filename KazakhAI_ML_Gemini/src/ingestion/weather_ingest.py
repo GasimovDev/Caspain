@@ -6,14 +6,12 @@ stations from Open-Meteo (wind speed, wind direction, rainfall, air temperature)
 then persists them into the SQLite weather_history table.
 
 Standard library only: uses `urllib.request` so no new dependency layer is added.
-If the network is unavailable (demo / offline mode), a deterministic synthetic
-record set is generated so the trend and forecast pipelines always have data.
+When a station cannot be read, nothing is stored for it.
 """
 
 from __future__ import annotations
 
 import json
-import math
 import logging
 import urllib.request
 from datetime import datetime, timezone
@@ -37,81 +35,73 @@ STATIONS: List[tuple] = [
 API_URL = ("https://api.open-meteo.com/v1/forecast"
            "?latitude={lat}&longitude={lon}"
            "&current=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,precipitation"
-           "&timezone=UTC")
+           "&wind_speed_unit=ms&timezone=UTC")
 
-# Deterministic synthetic fallback (documented as such in the DB records).
-SYNTH_SEED = 2026
+SOURCE = "open-meteo-live"
 
 
 def _fetch_station(lat: float, lon: float, timeout: int = 15) -> Optional[Dict[str, Any]]:
+    """Current weather at one point, or None if there is no usable reading."""
     url = API_URL.format(lat=lat, lon=lon)
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
-        cur = payload.get("current", {})
-        return {
-            "wind_speed_ms": cur.get("wind_speed_10m"),
-            "wind_direction_deg": cur.get("wind_direction_10m"),
-            "rainfall_mm": cur.get("precipitation"),
-            "sea_surface_temp_c": cur.get("temperature_2m"),
-        }
+        current = payload["current"]
+        unit = payload["current_units"]["wind_speed_10m"]
+        if unit != "m/s":
+            raise ValueError(f"wind speed came in {unit}")
+        if current.get("wind_speed_10m") is None or current.get("wind_direction_10m") is None:
+            raise ValueError("no wind reading")
     except Exception as exc:
-        logger.info(f"Open-Meteo unavailable for ({lat},{lon}): {exc} - using synthetic fallback.")
+        logger.warning(f"No weather for ({lat},{lon}): {exc}")
         return None
-
-
-def _synthetic_record(lat: float, lon: float) -> Dict[str, Any]:
-    """Deterministic physics-plausible weather for offline demonstrations."""
-    t = 15.0 + 8.0 * math.sin(math.radians(lat)) + (math.sin(SYNTH_SEED + lat) * 2.0)
     return {
-        "wind_speed_ms": round(4.0 + 3.5 * math.fabs(math.sin(SYNTH_SEED + lon)), 2),
-        "wind_direction_deg": round((math.sin(SYNTH_SEED + lat) * 180) % 360, 1),
-        "rainfall_mm": round(max(0.0, (math.sin(SYNTH_SEED + lon) + 1.0) * 2.0), 2),
-        "sea_surface_temp_c": round(t, 2),
+        "wind_speed_ms": current["wind_speed_10m"],
+        "wind_direction_deg": current["wind_direction_10m"],
+        "rainfall_mm": current.get("precipitation"),
+        "air_temp_c": current.get("temperature_2m"),
+        "sea_surface_temp_c": None,
     }
 
 
-def ingest_weather(db: Optional[CaspianDatabase] = None, *, live: bool = True) -> Dict[str, Any]:
-    """Fetches (or synthesizes) and persists weather for all stations."""
+def ingest_weather(db: Optional[CaspianDatabase] = None) -> Dict[str, Any]:
+    """Fetches and stores the current weather for all stations.
+
+    A station without a reading is reported in `failed` and stores nothing.
+    """
     db = db or CaspianDatabase()
     observed_at = datetime.now(timezone.utc).isoformat()
-    ingested = 0
-    used_live = False
 
-    with db.locked():
-        for station, lat, lon in STATIONS:
-            values = None
-            if live:
-                values = _fetch_station(lat, lon)
-            if not values:
-                values = _synthetic_record(lat, lon)
-            else:
-                used_live = True
-
-            db.insert_weather({
+    # Fetch before taking the database lock, so a slow service cannot freeze the API.
+    readings, failed = [], []
+    for station, lat, lon in STATIONS:
+        values = _fetch_station(lat, lon)
+        if values is None:
+            failed.append(station)
+        else:
+            readings.append({
+                **values,
                 "observed_at": observed_at,
                 "coordinates_lat": round(lat, 3),
                 "coordinates_lon": round(lon, 3),
-                "wind_speed_ms": values.get("wind_speed_ms"),
-                "wind_direction_deg": values.get("wind_direction_deg"),
-                "rainfall_mm": values.get("rainfall_mm"),
-                "sea_surface_temp_c": values.get("sea_surface_temp_c"),
-                "source": "open-meteo-live" if (live and values and used_live) else "synthetic-fallback",
+                "source": SOURCE,
             })
-            ingested += 1
+
+    with db.locked():
+        for reading in readings:
+            db.insert_weather(reading)
         db.commit()
-    logger.info(f"Ingested {ingested} weather records "
-                f"({'live Open-Meteo' if used_live else 'synthetic fallback'}).")
+
+    status = "success" if not failed else "partial" if readings else "error"
+    logger.info(f"Stored {len(readings)} weather records, {len(failed)} stations failed.")
     return {
-        "status": "success",
-        "stations": ingested,
-        "source": "open-meteo-live" if used_live else "synthetic-fallback",
+        "status": status,
+        "stations": len(readings),
+        "failed": failed,
+        "source": SOURCE,
         "observed_at": observed_at,
     }
 
 
 if __name__ == "__main__":
-    print("=== WEATHER & RAINFALL INGESTION ===")
-    result = ingest_weather(live=True)
-    print(result)
-    print("[SUCCESS] Weather history persisted to SQLite.")
+    print(ingest_weather())

@@ -14,9 +14,9 @@ restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 10
 
 [variables]
-# Writable location of the SQLite operational store (recreated from
-# checkpoints on every fresh boot). For persistence attach a Railway Volume
-# mounted at /data and set DATABASE_PATH=/data/kazakh_ai.db
+# Folder of the SQLite database. It starts empty on every new deployment. To keep
+# data, attach a Railway Volume at /data and set DATABASE_PATH=/data/kazakh_ai.db
+# Set ADMIN_API_KEY in the Railway settings, never in this file.
 DATA_DIR = "/app/data"
 REFRESH_INTERVAL_SECONDS = "3600"
 # Comma-separated list of frontend origins. Leave "*" for wide-open demo CORS.

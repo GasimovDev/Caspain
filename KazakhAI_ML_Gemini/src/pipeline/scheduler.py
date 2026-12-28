@@ -2,9 +2,7 @@
 Background Automation Scheduler (Backend Task 12).
 
 Dependency-free periodic scheduler that keeps the operational database fresh by
-re-running the pipeline stages on an interval:
-    boot (seed checkpoints) -> inference refresh -> risk scoring -> energy
-    impact -> trend analysis -> anomaly masks -> DB commit.
+re-running the refresh (asset list, risk scoring, weather) on an interval.
 
 Launched automatically as a daemon thread by the FastAPI lifespan, or standalone via:
     python -m src.pipeline.scheduler --interval-seconds 3600
@@ -29,7 +27,7 @@ DEFAULT_INTERVAL_SECONDS = int(os.environ.get("REFRESH_INTERVAL_SECONDS", "3600"
 
 
 class CaspianScheduler:
-    """Background loop that refreshes the AI/risk/energy/trend store periodically."""
+    """Background loop that refreshes the operational store periodically."""
 
     def __init__(self, db: CaspianDatabase, interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
                  refresh_fn: Callable[[], None] = None):
@@ -60,6 +58,9 @@ class CaspianScheduler:
         self._thread = threading.Thread(target=self._run_loop, name="caspian-scheduler",
                                         daemon=True)
         self._thread.start()
+
+    def is_running(self) -> bool:
+        return bool(self._thread and self._thread.is_alive() and not self._stop.is_set())
 
     def stop(self) -> None:
         self._stop.set()
@@ -92,7 +93,7 @@ if __name__ == "__main__":
         result = run_full_refresh(db)
         stats = result["stats"]
         print(f"[DONE] Single refresh complete: {stats['incidents']} incidents, "
-              f"{stats['risk_scores']} risk scores, {stats['energy_impacts']} energy impacts.")
+              f"{stats['risk_scores']} risk scores.")
     else:
         sched = CaspianScheduler(db, interval_seconds=args.interval_seconds)
         sched.start()

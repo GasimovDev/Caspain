@@ -1,8 +1,33 @@
-# Frontend Integration Guide — Khudaferin API (Caspian Sea AI Marine Pollution & Hydrodynamics)
+# Frontend Integration Guide: Khudaferin API
 
-This document is the **authoritative contract** the frontend team should follow when
-integrating the Khudaferin backend. Every endpoint, its purpose, its parameters, its
-response shape, and how the UI should consume it is documented below.
+This document is the contract between the backend and the frontend: every address, its parameters and
+the shape of its answer.
+
+---
+
+## What changed in 3.0.0
+
+The hackathon demo data is gone. **No address was removed and no field was renamed**, but many answers
+are now empty until real slicks have been found and confirmed.
+
+| Address | Before | Now |
+| :--- | :--- | :--- |
+| `/incidents`, `/oil-gas/risk`, `/timeline` | Demo incidents and their rows | `"status": "success"` with empty lists |
+| `/energy-impact`, `/trends`, `/trends/sea-level`, `/anomalies`, `/heatmap/grid` | Invented numbers | `"status": "not_available"`, a `reason` to show the user, and the usual fields empty |
+| `/forecast/trajectory/{id}` | The same demo animation for every id | `404` |
+| `/detect/segment` | The same demo polygon for every request | `404` |
+| `/stats` | Dollar totals | `total_maintenance_savings_usd` and `total_disruption_avoided_usd` are `null` |
+| `/assets` | A dollar value per asset, and two pipelines that do not exist | `replacement_value_usd` is `null`, and those two (`PIPE_CPC_CASPIAN`, `PIPE_AKTAU_TUBE`) are gone |
+| `/health` | Fixed accuracy claims | `active_models` has the keys `slick_detection`, `drift_forecast` and `cleanup_priority`, all `"not_available"` for now |
+| `/weather` | Wind in km/h labelled as m/s, air temperature labelled as sea temperature, made-up rows when offline | Wind really in m/s, new field `air_temp_c`, `sea_surface_temp_c` is `null`, no made-up rows |
+| `/admin/refresh`, `/admin/weather` | Open to anyone | Need the `X-API-Key` header |
+
+What the frontend needs to do:
+
+1. Handle `"status": "not_available"`: show the `reason` text in place of the chart or map layer.
+2. Handle `null` in the dollar fields and in `sea_surface_temp_c`.
+3. Handle empty lists and `404` as "nothing found yet", not as a failure.
+4. Remove any button that calls `/admin/*` from the browser.
 
 ---
 
@@ -19,10 +44,9 @@ uvicorn api.app:app --host 0.0.0.0 --port 8000 --reload
 - Swagger/OpenAPI UI: `http://localhost:8000/docs`
 - Redoc UI: `http://localhost:8000/redoc`
 
-The server **bootstraps** the SQLite operational store (`data/kazakh_ai.db`) on startup
-and starts a **background scheduler** that recomputes all analysis stages periodically
-(default interval `3600s`, configurable via env `REFRESH_INTERVAL_SECONDS`). You do NOT
-need to pre-seed anything — data is generated from verified pipeline checkpoints.
+On start the server prepares its SQLite database, loads the list of ports and platforms, and starts a
+background scheduler. The scheduler collects weather right away and then every
+`REFRESH_INTERVAL_SECONDS` (default `3600`).
 
 ### Deployed (Railway)
 
@@ -39,14 +63,21 @@ Environment variables you may set on Railway:
 | `CORS_ORIGINS` | `*` | Comma-separated frontend origins allowed by CORS. |
 | `REFRESH_INTERVAL_SECONDS` | `3600` | Scheduler refresh interval. |
 | `DATABASE_PATH` | unset | SQLite file path; set to a Volume mount for persistence. |
+| `ADMIN_API_KEY` | unset | Key for the `/admin` addresses. While it is unset, they are closed. |
 
 ### CORS
 CORS is wide open by default (`allow_origins=["*"]`, credentials disabled). In production,
 set `CORS_ORIGINS` to your frontend host(s) so the browser allows credentialed requests.
 
 ### Auth
-There is **no authentication**. Do not expose `/admin/*` endpoints in production-facing
-UIs, or gate them behind a server-side auth layer.
+Reading is open. The `/admin/*` addresses need the header `X-API-Key` with the server's admin key.
+
+| Answer | Meaning |
+| :--- | :--- |
+| `401` | The key is missing or wrong. |
+| `503` | No key has been set on this server, so the admin addresses are closed. |
+
+Never put the admin key in frontend code. Anyone who opens the page could read it.
 
 ---
 
@@ -62,10 +93,22 @@ Non-streaming REST endpoints return JSON with this shape:
 }
 ```
 
-- `status` is `"success"` normally, or `True`/`False` on a few legacy routes.
-- Every list endpoint also reports `count`/`returned` so the UI can render table totals
-  without scanning the payload.
-- **404** errors return `{"detail": "..."}` (FastAPI standard).
+- `status` is `"success"` normally. `/weather` answers `true` instead, for compatibility.
+- `status` is `"not_available"` when the backend has no measured data for that panel. The HTTP code is
+  still `200`, the usual fields are there but empty, and `reason` says why:
+
+```jsonc
+{
+  "status": "not_available",
+  "data_type": "sea_level_trend",
+  "reason": "Sea level is not available yet. No measured series is connected.",
+  "records": []
+}
+```
+
+- Most list addresses also report `count` or `returned`.
+- **404** errors return `{"detail": "..."}`.
+- **422** errors mean a parameter is out of range.
 - **500** admin errors return `{"detail": "..."}` with a message.
 
 ---
@@ -89,7 +132,7 @@ the frontend can render navigation / confirm a route exists before calling it.
 {
   "status": "success",
   "project": "khudaferin",
-  "api_version": "2.2.0-RAILWAY",
+  "api_version": "3.0.0",
   "documentation": "/docs",
   "openapi_spec": "/openapi.json",
   "routes": [ {"method": "GET", "path": "/api/v1/health", "methods": ["GET"]}, ... ]
@@ -97,22 +140,20 @@ the frontend can render navigation / confirm a route exists before calling it.
 ```
 
 #### `GET /api/v1/health`
-**Purpose:** Diagnostics, model roster, DB read counts, scheduler status, active checkpoints.
-Use this on the frontend to detect backend readiness and to render a "system status"
-badge (models online, DB counts).
+**Purpose:** Whether the server is up, which parts have real data behind them, record counts and the
+state of the background scheduler. `background_scheduler.status` is `"active"` or `"stopped"`.
 
 ```jsonc
 {
   "server_status": "ONLINE",
   "project": "khudaferin",
-  "api_version": "2.2.0-RAILWAY",
+  "api_version": "3.0.0",
   "region_coverage": "Caspian Sea Basin (EPSG:4326)",
+  "storage_backend": "SQLite (dependency-free operational store)",
   "active_models": {
-    "anomaly_detection": "Stage 1 rolling z-score (SAR + water quality)",
-    "u_net_segmentation_accuracy": "91.00% IoU (Verified Step 14)",
-    "multi_modal_classifier": "Bayesian Sensor Fusion (Verified Step 15)",
-    "hydrodynamic_trajectory_engine": "30-Day Lagrangian Tracker (Verified Step 16)",
-    "cleanup_priority_matrix": "8-Factor Multi-Criteria Evaluation (Verified Step 17)"
+    "slick_detection": "not_available",
+    "drift_forecast": "not_available",
+    "cleanup_priority": "not_available"
   },
   "database_counts": { /* same as /api/v1/stats */ },
   "background_scheduler": { "status": "active", "interval_seconds": 3600, "endpoint": "POST /api/v1/admin/refresh" }
@@ -124,7 +165,7 @@ badge (models online, DB counts).
 ### 3.2 Pollution incidents
 
 #### `GET /api/v1/incidents`
-**Purpose:** Ranked "Index Data" table of all active incidents, filterable client-side.
+**Purpose:** Ranked table of all incidents. Empty until slicks have been found and confirmed.
 **Query params (all optional):**
 - `status` — exact match on incident status (e.g. `active`)
 - `type` — exact match on `pollution_type` (e.g. `oil_hydrocarbon`, `river_sediment`)
@@ -136,16 +177,18 @@ badge (models online, DB counts).
 {
   "status": "success",
   "data_type": "pollution_index",
-  "returned": 4,
+  "returned": 1,
   "incidents": [ /* incident objects, see 3.2.1 */ ]
 }
 ```
 
 #### 3.2.1 The `incident` object (used in many endpoints)
+The values below only show the format. They are not real measurements. Any field can be `null`.
+
 ```jsonc
 {
-  "incident_id": "SPILL_2026_001_BAKU_HARBOR",
-  "location_name": "Baku Offshore Oil Sector (Nearshore Bay)",
+  "incident_id": "EXAMPLE_ID",
+  "location_name": "Example location",
   "coordinates_lat": 40.38,          // WGS84 latitude
   "coordinates_lon": 50.05,          // WGS84 longitude
   "pollution_type": "oil_hydrocarbon", // oil_hydrocarbon | river_sediment | coastal_plastic ...
@@ -158,7 +201,7 @@ badge (models online, DB counts).
   "coastline_distance_m": 1200.0,
   "population_density_sqkm": 2800.0,
   "in_protected_ecosystem_zone": 0, // 0 | 1
-  "economic_impact_estimate_usd": 2500000.0,
+  "economic_impact_estimate_usd": null,
   "forecast_spread_rate_km2_day": 3.8,
   "status": "active",                 // status_filter target
   "detected_at": "2026-..."           // ISO timestamp
@@ -175,65 +218,39 @@ impact rows all in one call (single round-trip for a detail page).
 {
   "status": "success",
   "incident": { /* Incident object */ },
-  "forecasts":   [ /* ForecastFrame, see 3.4 */ ],
-  "risk_scores": [ /* enriched RiskScore, see 3.5 */ ],
-  "energy_impact":[/* EnergyImpact, see 3.6 */ ]
+  "forecasts":   [ /* fields as in /timeline, see 3.5 */ ],
+  "risk_scores": [ /* RiskScore, see 3.4.1 */ ],
+  "energy_impact":[]        // not available yet
 }
 ```
 
 #### `GET /api/v1/incidents/{incident_id}/forecast`
-**Purpose:** just the 30-day forecast animation frames for one incident (time-lapse overlay).
+**Purpose:** the stored forecast frames for one incident. `404` when there is no forecast.
 
 #### `GET /api/v1/incidents/{incident_id}/risk`
 **Purpose:** risk scores for one incident, already enriched with the matching `asset` catalog
 object on each row (`{...risk, "asset": {...}}`). Use for the per-incident infrastructure
-risk panel.
+risk panel. `404` when there are no scores.
 
 ---
 
-### 3.3 Energy impact
+### 3.3 Energy impact (not available yet)
 
 #### `GET /api/v1/energy-impact`
-**Purpose:** economic/energy benefit summary per incident (Stage 5).
-**Response:** keys = `incident_id`; each value:
 ```jsonc
-{
-  "incident": { /* Incident object */ },
-  "asset_breakdown": [ /* EnergyImpact rows */ ],
-  "totals": {
-    "assets": 2,
-    "maintenance_savings_usd": 18200000,
-    "disruption_avoided_usd": 15500000,
-    "carbon_avoided_tons_co2e": 420.5
-  }
-}
+{ "status": "not_available", "data_type": "energy_impact", "reason": "...", "incidents": {} }
 ```
-
-#### 3.3.1 The `EnergyImpact` object
-```jsonc
-{
-  "impact_id": 1, "incident_id": "SPILL_...", "asset_id": "PLAT_NEET_DASHLARI",
-  "infrastructure_protection": 0.78,        // 0..1 fraction of asset shielded
-  "maintenance_savings_usd": 9100000.0,
-  "avoided_downtime_hours": 180.0,
-  "operational_disruption_avoided_usd": 7750000.0,
-  "environmental_benefit": "string",
-  "carbon_impact_tons_co2e": 210.25,
-  "energy_impact_score": 83.45,             // overall usefulness score
-  "computed_at": "ISO timestamp"
-}
-```
-> Frontend: use `totals` for KPIs; `asset_breakdown` for the per-asset bar chart.
 
 ---
 
 ### 3.4 Oil & Gas risk & infrastructure
 
 #### `GET /api/v1/oil-gas/risk`
-**Purpose:** global per-asset risk rank list (highest risk first) with filters.
+**Purpose:** risk per asset, highest first. Only assets that the drift forecast reaches are listed, so
+it is empty until there are confirmed slicks with a forecast.
 ```jsonc
 {
-  "status":"success","data_type":"oil_gas_risk","returned":42,
+  "status":"success","data_type":"oil_gas_risk","returned":1,
   "risk_scores":[ { ...RiskScore, "asset": {Asset} } ]   // sorted risk_score DESC
 }
 ```
@@ -242,31 +259,31 @@ Query params (optional): `country`, `category`, `limit` (default 200).
 #### 3.4.1 The `RiskScore` object
 ```jsonc
 {
-  "risk_id": 1, "incident_id": "SPILL_...", "asset_id": "PLAT_NEET_DASHLARI",
+  "risk_id": 1, "incident_id": "EXAMPLE_ID", "asset_id": "PLAT_NEET_DASHLARI",
   "distance_km": 27.75,
   "arrival_days": 3.3,            // how many days until slick reaches asset
   "threat_level": "CRITICAL",     // LOW | MODERATE | HIGH | CRITICAL
   "risk_score": 82.86,            // 0..100
-  "inspection_priority": "IMMEDIATE", // IMMEDIATE | SHORT-TERM | MONITOR
+  "inspection_priority": "IMMEDIATE", // IMMEDIATE | Within 48 hours | Within 7 days | Routine
   "computed_at": "ISO"
 }
 ```
 
 #### `GET /api/v1/assets`
-**Purpose:** infrastructure catalog (platforms, ports, pipelines, refineries, renewables).
+**Purpose:** infrastructure catalog (platforms, ports, pipelines, refineries, renewables). Names and
+positions are approximate and not yet checked against an official source.
 `?category=` filters. Response: `{ "status","assets":[Asset],"count":n }`.
-**Notes will be on count** `.count` for totals; `assets` for markers.
 
 #### 3.4.2 The `Asset` object
 ```jsonc
 {
   "asset_id": "PLAT_NEET_DASHLARI",
   "name": "Neft Daslari (Oil Rocks)",
-  "category": "offshore_platform",  // offshore_platform | pipeline | port | refinery | renewable ...
+  "category": "offshore_platform",  // platform | terminal | pipeline | port | refinery | renewable
   "subcategory": "...",
   "country": "Azerbaijan",          // Kazakhstan | Azerbaijan | Russia | Iran | Turkmenistan
   "coordinates_lat": 40.0, "coordinates_lon": 50.0,
-  "replacement_value_usd": 1000000000.0,
+  "replacement_value_usd": null,    // no sourced value yet
   "description": "..."
 }
 ```
@@ -281,43 +298,25 @@ Query params (optional): `country`, `category`, `limit` (default 200).
 {
   "status":"success",
   "stats": {
-    "incidents":4,"forecast_frames":5,"anomaly_masks":24,"risk_scores":42,
-    "energy_impacts":42,"infrastructure_assets":23,"heatmap_cells":100,
-    "weather_records":18,"max_priority_score":78.1,
-    "incidents_by_type": {"oil_hydrocarbon":3,"river_sediment":1},
-    "total_maintenance_savings_usd":359205953.0,
-    "total_disruption_avoided_usd":231416665.0
+    "incidents":0,"forecast_frames":0,"anomaly_masks":0,"risk_scores":0,
+    "energy_impacts":0,"infrastructure_assets":21,"heatmap_cells":0,
+    "weather_records":6,"max_priority_score":0,
+    "incidents_by_type": {},
+    "total_maintenance_savings_usd":null,
+    "total_disruption_avoided_usd":null
   }
 }
 ```
 
-#### `GET /api/v1/trends/sea-level`
-**Purpose:** Caspian sea-level change series (for time-series chart).
-Each record: `{"period", "level_cm", "change_cm", "trend"}` — `trend` is textual label.
+#### `GET /api/v1/trends/sea-level` (not available yet)
+Answers `"not_available"` with `"records": []`.
 
-#### `GET /api/v1/trends`
-**Purpose:** the full Casual Trend Panel in one call.
-```jsonc
-{
-  "status":"success","data_type":"caspian_trend_panel",
-  "sea_level":        [ ...same as /sea-level ],
-  "exposed_area":     [ TrendRow... ],
-  "pollution_statistics":[ TrendRow... ],
-  "projections":      [ TrendRow... ]
-}
-```
-`TrendRow`: `{"trend_id", "metric", "period_start", "period_end", "value", "category"}`.
+#### `GET /api/v1/trends` (not available yet)
+Answers `"not_available"` with `sea_level`, `exposed_area`, `pollution_statistics` and `projections`
+as empty lists.
 
-#### `GET /api/v1/anomalies?week=YYYY-MM-DD`
-**Purpose:** Stage-1 weekly anomaly mask patches (from SAR + water-quality z-scores).
-Each row:
-```jsonc
-{"anomaly_id":1, "week_start":"2026-...", "coordinates_lat":.., "coordinates_lon":..,
- "sar_z_score":.., "water_quality_z_score":.., "chlorophyll":.., "turbidity":.., "cdom":..,
- "sar_anomaly":true, "water_quality_anomaly":false, "confidence":..,
- "predicted_type":"zwater_outflow"}
-```
-Pass `week` to render a single-week heat patch; omit to get all weeks.
+#### `GET /api/v1/anomalies?week=YYYY-MM-DD` (not available yet)
+Answers `"not_available"` with `"count": 0` and `"masks": []`.
 
 #### `GET /api/v1/timeline`
 **Purpose:** a flat event list across forecast milestones for building a timeline.
@@ -330,68 +329,57 @@ remaining_mass_tons, active_fraction, beached_fraction`.
 Params: `incident_id`, `start_day`, `end_day` (0..35).
 
 #### `GET /api/v1/weather?limit=`
-**Purpose:** weather/rainfall history. Records:
+**Purpose:** current weather at six coastal points (Aktau, Baku, Turkmenbashi, Makhachkala, Anzali,
+Atyrau), stored on every refresh, newest first. The list is in `records`:
 ```jsonc
 {"record_id":1, "observed_at":"ISO", "coordinates_lat":43.65, "coordinates_lon":51.26,
  "wind_speed_ms":12.7, "wind_direction_deg":295.0, "rainfall_mm":0.0,
- "sea_surface_temp_c":27.1, "source":"open-meteo-live"}
+ "air_temp_c":14.2, "sea_surface_temp_c":null, "source":"open-meteo-live"}
 ```
-> `source` = `open-meteo-live` (live) or `synthetic-fallback` (offline). Show a freshness badge.
+> A station that could not be read has no record for that time. Use `observed_at` for a freshness badge.
 
 ---
 
-### 3.6 Prediction maps & heatmap (legacy / animation)
+### 3.6 Drift animation & heatmap
 
 #### `GET /api/v1/forecast/trajectory/{incident_id}`
-**Purpose:** 30-day Lagrangian drift animation data for a Slideshow / Mapbox / Leaflet
-time-lapse slider (legacy checkpoint stream).
-```jsonc
-{ "status":"success", "data_type":"prediction_map_trajectory", "incident_id":"SPILL_...",
-  "simulation_metadata": {"origin_coordinates":[40.35,50.45], "total_duration_days":30, "particle_count":500, ...},
-  "animation_frames":[ {"step":0,"day":0.0,"active_":"particles"...},{"step":1,...} ] }
-```
-`animation_frames[i]` per frame: `step, day, active_particles, beached_particles,
-remaining_floating_oil_tons, centroid_lat, centroid_lon, dispersion_radius_km`.
-(defaults to `SPILL_2026_001_BAKU_HARBOR` if no id).
+**Purpose:** drift animation for one incident. Answers `404` for every incident until the forecast is
+built.
 
-#### `GET /api/v1/heatmap/grid`
-**Purpose:** 2D regional risk heatmap matrix (checkpoint). `grid_cells[i]`:
-```jsonc
-{ "cell_id":"CASPIAN_GRID_0036",
-  "coordinates_center":[40.245,50.735], "bounding_box":[39.71,50.35, 40.78,51.12],
-  "threating_gravity_severity_score":62.79, "zone_classification":"ELEVATED RISK CORRIDOR ...",
-  "layer_breakdown": { ... named risk layers } }
-```
+#### `GET /api/v1/heatmap/grid` (not available yet)
+Answers `"not_available"` with `"grid_resolution": null` and `"grid_cells": []`.
 
 ---
 
-### 3.7 Admin / integration (do NOT expose these to end users)
+### 3.7 Admin (never from a browser)
+
+Both need the `X-API-Key` header, see "Auth" above.
 
 #### `POST /api/v1/admin/refresh`
-Recompute all analysis stages (risk, energy, trend, anomaly) + ingest weather; returns the
-refresh result dict. 500 on failure.
-**Body (optional, typed):** `{"recompute_weather": true}` — set `false` to skip the weather pass.
-Calling with `{}` or no body is fully supported (backwards compatible).
+Recomputes risk scores and collects weather. `500` on failure.
+**Body (optional):** `{"recompute_weather": false}` skips the weather.
 
 #### `POST /api/v1/admin/weather`
-Live weather/rain ingestion only.
+Collects weather only.
+```jsonc
+{ "status":"partial",          // success | partial | error
+  "stations":5,                // how many were stored
+  "failed":["ANZALI"],         // which could not be read
+  "source":"open-meteo-live", "observed_at":"ISO" }
+```
 
 ---
 
-### 3.8 Live / segmentation (Future)
+### 3.8 Detection result
 
 #### `POST /api/v1/detect/segment`
-**Purpose:** live SAR segmentation probe.
-**Body (typed schema):**
+**Purpose:** the stored detection result for one satellite image.
+**Body:**
 ```jsonc
-{ "scene_id": "S1A_IW_GRD_BAKU_2026", "latitude": 40.4, "longitude": 50.3 }
+{ "scene_id": "<satellite image id>", "latitude": 40.4, "longitude": 50.3 }
 ```
-All three fields are optional (defaults `"LIVE_SAR_OBSERVATION_CASPIAN"`, `40.35`, `50.45`);
-`latitude`/`longitude` are range-validated (`±90` / `±180`) — invalid values return HTTP `422`.
-**Response:** `{ "status":"success", "scene_id":..., "segmentation_result": { "anomaly_detected":true,
-"predicted_class":"oil_hydrocarbon","ai_confidence":95.8,
-"polygon_boundary_geojson":{Polygon GeoJSON}, "recommended_action":"..." } }`
-> The returned `polygon_boundary_geojson` is already GeoJSON — draw it directly on the map.
+All fields are optional. `latitude` and `longitude` outside `±90` / `±180` give `422`.
+Answers `404` for every image until detection is built.
 
 ---
 
@@ -403,19 +391,15 @@ All three fields are optional (defaults `"LIVE_SAR_OBSERVATION_CASPIAN"`, `40.35
 2. **Map layers recommended:**
    - Incident markers ← `/api/v1/incidents` (and `/incidents/{id}` for popups)
    - Asset icons ← `/api/v1/assets`
-   - Drift animation slider ← `/forecast/trajectory/{id}` (loop over `animation_frames`)
-   - Regional heat overlay ← `/heatmap/grid` (map `threat_severity_score` to a color ramp)
-   - Anomaly weekly layer ← `/anomalies?week=` (add a week picker)
+   - Drift animation, regional heat overlay and weekly anomalies: hide them or show the `reason` for now
 3. **Live-ish dashboards:**
-   - Sea level / trends ← `/trends`, `/trends/sea-level` (time-series charts)
+   - Sea level / trends ← `/trends`, `/trends/sea-level`: show the `reason` for now
    - Timeline ← `/timeline` (interval scrubber `start_day`/`end_day`)
 4. **Polling plan (no websocket):** the backend has a background scheduler but no push API.
-   - Poll `/health` or `/stats` every 10–30 s.
-   - Call `POST /admin/refresh` when a demo user clicks "Refresh data" — then re-fetch
-     dashboards.
-5. **Error handling:** handle HTTP 404 `{"detail"}`; treat non-200 `status` gracefully; show some
-   placeholder states (the backend returns `{"status":"success"}` over empty arrays, so empty
-   arrays are the honest "no data yet" signal).
+   - Poll `/health` or `/stats` every 30 to 60 s. The data itself changes about once an hour.
+   - A "Refresh data" button should only fetch the lists again. It must not call `/admin/refresh`.
+5. **Error handling:** handle `404` with `{"detail"}`, `"not_available"` with `reason`, and empty lists.
+   An empty incident list means that no confirmed slick is stored. It does not mean the sea is clean.
 
 ---
 
@@ -425,25 +409,24 @@ All three fields are optional (defaults `"LIVE_SAR_OBSERVATION_CASPIAN"`, `40.35
 |---|---|---|
 | `priority_score` | global urgency score | 0..100 (higher=more urgent, sort desc) |
 | `risk_score` (oil) | per-asset risk | 0..100 |
-| `energy_impact_score` | benefit of protecting asset | 0..100 |
 | `threat_level` | TEXT | LOW/MODERATE/HIGH/CRITICAL |
 | `urgency_classification` | TEXT label | free text control |
 | `coordinates_*` | WGS84 (EPSG:4326) | decimal degrees |
-| money fields | USD | float |
+| money fields | not available yet | `null` |
 
 ---
 
 ## 6. Quick verify script (for frontend smoke test)
 
-Fire every endpoint; expect 200.
+Expect `200` unless another code is given.
 ```
 GET  /
 GET  /api/v1
 GET  /api/v1/health
 GET  /api/v1/incidents                       (+ ?status=&type=&min/max_priority=&limit=)
-GET  /api/v1/incidents/{id}
-GET  /api/v1/incidents/{id}/forecast
-GET  /api/v1/incidents/{id}/risk
+GET  /api/v1/incidents/{id}                  404 while there are no incidents
+GET  /api/v1/incidents/{id}/forecast         404 while there are no incidents
+GET  /api/v1/incidents/{id}/risk             404 while there are no incidents
 GET  /api/v1/energy-impact
 GET  /api/v1/oil-gas/risk?country=&category=&limit=
 GET  /api/v1/stats
@@ -452,11 +435,9 @@ GET  /api/v1/trends
 GET  /api/v1/anomalies?week=
 GET  /api/v1/timeline
 GET  /api/v1/weather
-GET  /api/v1/forecast/trajectory/SPILL_2026_001_BAKU_HARBOR
+GET  /api/v1/forecast/trajectory/{id}        404 for now
 GET  /api/v1/heatmap/grid
-POST /api/v1/detect/segment   {"latitude":40.4,"longitude":50.3}
-POST /api/v1/admin/refresh    {}
-POST /api/v1/admin/weather    {}
+POST /api/v1/detect/segment   {}             404 for now
+POST /api/v1/admin/refresh                   401 without the key, 503 if no key is set
+POST /api/v1/admin/weather                   401 without the key, 503 if no key is set
 ```
-*(All of the above have been verified to return `200 OK` against the current build — count was
- 20 routes.)*

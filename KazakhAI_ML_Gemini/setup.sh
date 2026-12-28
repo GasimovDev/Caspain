@@ -10,5 +10,5 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 echo
 echo " Setup complete! Run the project with:  ./run.sh"
-echo " Full AI verification:                  .venv/bin/python verify_ai_engine.py"
+echo " Run the tests with:  pip install -r requirements-dev.txt && python -m pytest -q"
 echo
