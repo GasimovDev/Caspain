@@ -164,10 +164,11 @@ def test_odd_number_of_rows():
     sea.shore, sea.wind, sea.ice = (a[:-1, :-1] for a in (sea.shore, sea.wind, sea.ice))
     assert len(sea.look().patches) == 1
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the memory use from /proc")
 def test_largest_image_fits_in_the_server():
     """The worker on Railway has 1 GB of memory for everything."""
     script = textwrap.dedent("""
-        import resource, time
+        import time
         import numpy as np
         from affine import Affine
         from src.detection.detector import find_patches
@@ -176,7 +177,9 @@ def test_largest_image_fits_in_the_server():
         half = (3500, 2650)
         began = time.monotonic()
         find_patches(vv, np.zeros(half, bool), np.full(half, 6, np.float32), np.zeros(half, np.float32), Affine.identity())
-        print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024, round(time.monotonic() - began))
+        seconds = round(time.monotonic() - began)
+        status = dict(line.split(":", 1) for line in open("/proc/self/status"))
+        print(int(status["VmHWM"].split()[0]) // 1024, seconds)
     """)
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=100)
     megabytes, seconds = map(int, done.stdout.split())

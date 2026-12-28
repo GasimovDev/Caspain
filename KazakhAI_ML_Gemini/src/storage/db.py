@@ -11,10 +11,10 @@ import logging
 import os
 import threading
 from contextlib import contextmanager
-from dataclasses import fields
+from dataclasses import asdict, fields
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
@@ -25,6 +25,9 @@ from psycopg_pool import ConnectionPool
 from src.images.catalogue import CatalogueImage
 from src.images.files import SavedFile
 from src.images.radar import FetchResult
+
+if TYPE_CHECKING:  # the API uses this file too and does not need the detector's libraries
+    from src.detection.check import CheckResult
 
 logger = logging.getLogger("Storage")
 
@@ -39,6 +42,12 @@ LOCK_REFRESH = 2
 # Together they cover a day without Copernicus. After the fifth failure it is given up.
 RETRY_AFTER = (timedelta(minutes=10), timedelta(hours=1), timedelta(hours=6), timedelta(hours=24))
 STUCK_AFTER = timedelta(hours=1)
+
+# The same for a failed check of an image. There are three attempts.
+RETRY_CHECK_AFTER = (timedelta(minutes=10), timedelta(hours=1))
+# A check without weather data uses up no attempt. It waits, but not forever.
+POSTPONE_CHECK = timedelta(hours=1)
+LONGEST_POSTPONED = timedelta(hours=48)
 
 Period = Tuple[datetime, datetime]  # from, up to but not including
 
@@ -238,9 +247,11 @@ class Database:
             "ORDER BY captured_at, image_id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *", [now, *params])
 
     def image_stored(self, image: Dict[str, Any], saved: SavedFile, result: FetchResult, now: datetime) -> None:
-        self._run("UPDATE images SET status = 'stored', stored_at = %s, last_error = NULL, next_try_at = NULL, "
+        """Notes the file, and puts the image in the queue for its check."""
+        self._run("WITH stored AS (UPDATE images SET status = 'stored', stored_at = %s, last_error = NULL, next_try_at = NULL, "
                   "file_key = %s, file_sha256 = %s, file_bytes = %s, valid_share = %s, "
-                  f"units_spent = units_spent + %s {self._SAME_ATTEMPT}",
+                  f"units_spent = units_spent + %s {self._SAME_ATTEMPT} RETURNING image_id) "
+                  "INSERT INTO image_checks (image_id) SELECT image_id FROM stored ON CONFLICT DO NOTHING",
                   (now, saved.key, saved.sha256, saved.bytes, result.valid_share, result.units_spent,
                    image["image_id"], image["attempts"]))
 
@@ -260,18 +271,31 @@ class Database:
                   (next_try, units, image["image_id"], image["attempts"]))
 
     def recover_stuck(self, now: datetime) -> None:
-        """Puts back images whose worker died in the middle of a download."""
+        """Puts back images whose worker died in the middle of a download or a check."""
         limit = len(RETRY_AFTER) + 1
         self._run("UPDATE images SET next_try_at = NULL, "
                   "status = CASE WHEN attempts >= %s THEN 'failed' ELSE 'waiting' END, "
                   "last_error = CASE WHEN attempts >= %s THEN %s ELSE last_error END "
                   "WHERE status = 'fetching' AND started_at < %s",
                   (limit, limit, f"The download was interrupted {limit} times.", now - STUCK_AFTER))
+        limit = len(RETRY_CHECK_AFTER) + 1
+        self._run("UPDATE image_checks SET next_try_at = NULL, "
+                  "state = CASE WHEN attempts >= %s THEN 'failed' ELSE 'waiting' END, "
+                  "last_error = CASE WHEN attempts >= %s THEN %s ELSE last_error END "
+                  "WHERE state = 'checking' AND started_at < %s",
+                  (limit, limit, f"The check was interrupted {limit} times.", now - STUCK_AFTER))
+        # A worker of an older version may have stored an image after the tables were changed.
+        self._run("INSERT INTO image_checks (image_id) SELECT image_id FROM images WHERE status = 'stored' "
+                  "ON CONFLICT DO NOTHING")
 
     def retry_failed(self, start: datetime, end: datetime) -> None:
-        """Gives images of a period that were given up a new set of attempts."""
-        self._run("UPDATE images SET status = 'waiting', attempts = 0, next_try_at = NULL "
-                  "WHERE status = 'failed' AND captured_at >= %s AND captured_at < %s", (start, end))
+        """Gives downloads and checks of a period that were given up a new set of attempts."""
+        with self.transaction():
+            self._run("UPDATE images SET status = 'waiting', attempts = 0, next_try_at = NULL "
+                      "WHERE status = 'failed' AND captured_at >= %s AND captured_at < %s", (start, end))
+            self._run("UPDATE image_checks SET state = 'waiting', attempts = 0, next_try_at = NULL, "
+                      "postponed_since = NULL WHERE state = 'failed' AND image_id IN "
+                      "(SELECT image_id FROM images WHERE captured_at >= %s AND captured_at < %s)", (start, end))
 
     def count_images(self, period: Optional[Period] = None) -> Dict[str, int]:
         condition = "WHERE captured_at >= %s AND captured_at < %s" if period else ""
@@ -279,6 +303,77 @@ class Database:
                          "GROUP BY status ORDER BY status", period or ())
         return {row["status"]: row["count"] for row in rows}
 
+    # ------------------------------------------------- the checks for possible slicks
+    # As with downloads, a late result of an older attempt changes nothing.
+    _SAME_CHECK = "WHERE image_id = %s AND state = 'checking' AND attempts = %s"
+
+    def claim_check(self, now: datetime, period: Optional[Period] = None) -> Optional[Dict[str, Any]]:
+        """Takes the newest stored image that waits for its check. No other worker gets it.
+
+        Returns the image, with the number of this attempt as `check_attempts`.
+        """
+        condition, params = "c.state = 'waiting' AND (c.next_try_at IS NULL OR c.next_try_at <= %s)", [now]
+        if period:
+            condition += " AND i.captured_at >= %s AND i.captured_at < %s"
+            params += period
+        return self._one(
+            "UPDATE image_checks AS mine SET state = 'checking', attempts = mine.attempts + 1, started_at = %s "
+            "FROM images WHERE images.image_id = mine.image_id AND mine.image_id = ("
+            f"SELECT c.image_id FROM image_checks c JOIN images i USING (image_id) WHERE {condition} "
+            "ORDER BY i.captured_at DESC, c.image_id LIMIT 1 FOR UPDATE OF c SKIP LOCKED) "
+            "RETURNING images.*, mine.attempts AS check_attempts", [now, *params])
+
+    def check_done(self, image: Dict[str, Any], found: CheckResult, now: datetime) -> None:
+        """Keeps a result with its patches, in place of those of an earlier check."""
+        name = image["image_id"]
+        with self.transaction() as conn:
+            noted = conn.execute(
+                "UPDATE image_checks SET state = 'done', checked_at = %s, last_error = NULL, next_try_at = NULL, "
+                "postponed_since = NULL, result = %s, checkable_share = %s, left_out = %s, wind_low_ms = %s, "
+                f"wind_high_ms = %s, weather_source = %s, detector = %s {self._SAME_CHECK}",
+                (now, found.result, found.checkable_share, Jsonb(found.left_out), found.wind_low_ms,
+                 found.wind_high_ms, found.weather_source, found.detector, name, image["check_attempts"])).rowcount
+            if not noted:
+                return
+            conn.execute("DELETE FROM patches WHERE image_id = %s", (name,))
+            for patch in found.patches:
+                row = {**asdict(patch), "image_id": name, "outline": Jsonb(patch.outline)}
+                self._save("patches", list(row), row)
+
+    def check_failed(self, image: Dict[str, Any], reason: str, now: datetime) -> bool:
+        """Plans the next attempt, or gives the check up after the last one. True if it was given up."""
+        last = image["check_attempts"] > len(RETRY_CHECK_AFTER)
+        next_try = None if last else now + RETRY_CHECK_AFTER[image["check_attempts"] - 1]
+        self._run(f"UPDATE image_checks SET state = %s, next_try_at = %s, last_error = %s {self._SAME_CHECK}",
+                  ("failed" if last else "waiting", next_try, reason, image["image_id"], image["check_attempts"]))
+        return last
+
+    def check_postponed(self, image: Dict[str, Any], reason: str, now: datetime) -> bool:
+        """Tries again later without counting the attempt. True if the check was given up after two days."""
+        since = now - LONGEST_POSTPONED
+        row = self._one(
+            "UPDATE image_checks SET attempts = attempts - 1, last_error = %s, next_try_at = %s, "
+            "postponed_since = coalesce(postponed_since, %s), "
+            "state = CASE WHEN postponed_since <= %s THEN 'failed' ELSE 'waiting' END "
+            f"{self._SAME_CHECK} RETURNING state",
+            (reason, now + POSTPONE_CHECK, now, since, image["image_id"], image["check_attempts"]))
+        return row is not None and row["state"] == "failed"
+
+    def release_check(self, image: Dict[str, Any]) -> None:
+        """Puts a check back as if the attempt had not happened."""
+        self._run(f"UPDATE image_checks SET state = 'waiting', attempts = attempts - 1 {self._SAME_CHECK}",
+                  (image["image_id"], image["check_attempts"]))
+
+    def count_checks(self, period: Optional[Period] = None) -> Dict[str, int]:
+        condition = "WHERE captured_at >= %s AND captured_at < %s" if period else ""
+        rows = self._all(f"SELECT state, count(*) AS count FROM image_checks JOIN images USING (image_id) {condition} "
+                         "GROUP BY state ORDER BY state", period or ())
+        return {row["state"]: row["count"] for row in rows}
+
+    def patches_of(self, image_id: str) -> List[Dict[str, Any]]:
+        return self._all("SELECT * FROM patches WHERE image_id = %s ORDER BY score DESC, patch_id", (image_id,))
+
+    # ------------------------------------------------------------- the worker itself
     def worker_status(self) -> Dict[str, Any]:
         return self._one("SELECT last_loop_at, last_search_at, last_error, last_error_at FROM worker_status")
 
