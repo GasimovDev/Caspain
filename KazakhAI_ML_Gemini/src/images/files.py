@@ -3,6 +3,7 @@ Keeps the image files: in the storage bucket, or in a folder when no bucket is s
 
 The settings have the names that a Railway bucket gives them: BUCKET, ENDPOINT, REGION,
 ACCESS_KEY_ID and SECRET_ACCESS_KEY. Without BUCKET, files go to the folder IMAGE_DIR.
+One of the two must be set, so that nobody keeps images in a place that is wiped by accident.
 A stored file is never replaced.
 """
 
@@ -42,17 +43,22 @@ def _bucket() -> Optional[Tuple[Any, str]]:
     config = Config(connect_timeout=10, read_timeout=60, retries={"mode": "standard", "max_attempts": 3},
                     s3={"addressing_style": "virtual"},
                     request_checksum_calculation="when_required", response_checksum_validation="when_required")
-    client = boto3.client(
-        "s3", config=config, endpoint_url=os.environ.get("ENDPOINT") or None,
-        region_name=os.environ.get("REGION") or None,
-        aws_access_key_id=os.environ.get("ACCESS_KEY_ID"),
-        aws_secret_access_key=os.environ.get("SECRET_ACCESS_KEY"))
+    try:
+        client = boto3.client(
+            "s3", config=config, endpoint_url=os.environ.get("ENDPOINT") or None,
+            region_name=os.environ.get("REGION") or None,
+            aws_access_key_id=os.environ.get("ACCESS_KEY_ID"),
+            aws_secret_access_key=os.environ.get("SECRET_ACCESS_KEY"))
+    except ValueError:
+        raise FileError("ENDPOINT must be an address that starts with https://") from None
     return client, name
 
 
 def _local_path(key: str) -> Path:
-    default = Path(__file__).resolve().parents[2] / "data" / "images"
-    return Path(os.environ.get("IMAGE_DIR") or default) / key
+    folder = os.environ.get("IMAGE_DIR", "").strip()
+    if not folder:
+        raise FileError("Neither BUCKET nor IMAGE_DIR is set, so there is no place to keep images.")
+    return Path(folder) / key
 
 
 def _digests(path: Path) -> Tuple[str, str]:
@@ -63,6 +69,10 @@ def _digests(path: Path) -> Tuple[str, str]:
             sha256.update(chunk)
             md5.update(chunk)
     return sha256.hexdigest(), base64.b64encode(md5.digest()).decode()
+
+
+def checksum(path: Path) -> str:
+    return _digests(path)[0]
 
 
 def _is_missing(exc: ClientError) -> bool:

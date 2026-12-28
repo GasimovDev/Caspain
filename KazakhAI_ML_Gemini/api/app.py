@@ -107,7 +107,7 @@ def _images_summary(worker: Dict[str, Any]) -> Dict[str, Any]:
         "last_stored": last and {key: last[key] for key in ("image_id", "captured_at", "stored_at")},
         "waiting": counts.get("waiting", 0) + counts.get("fetching", 0),
         "failed": counts.get("failed", 0),
-        "units_this_month": db.units_this_month(now),
+        "units_this_month": round(db.units_this_month(now), 1),
         "units_limit": MONTHLY_UNITS,
         "last_search_at": worker["last_search_at"],
         "last_error": worker["last_error"] and {"message": worker["last_error"], "at": worker["last_error_at"]},

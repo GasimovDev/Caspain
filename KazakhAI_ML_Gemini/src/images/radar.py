@@ -44,6 +44,8 @@ TRIES = 3
 TIMEOUT = (10, 180)      # seconds to connect, seconds to answer
 LONGEST_WAIT_S = 120     # a longer wait is left to the worker's next try
 MIN_VALID_SHARE = 0.01
+# What a pixel costs, measured on 28 December 2026. Only used if the service stops telling.
+UNITS_PER_PIXEL = 4 / 3 / 512 ** 2
 # The product name up to the orbit and datatake numbers names one acquisition. The last
 # part differs between file formats of the same acquisition.
 ACQUISITION_LENGTH = 62
@@ -85,8 +87,12 @@ class RadarError(RuntimeError):
         self.units_spent = units_spent
 
 
-class LoginError(RadarError):
-    """The Copernicus login is missing or wrong. No image can be downloaded."""
+class ServiceError(RadarError):
+    """Copernicus is away or refuses to work for us. It says nothing about the image."""
+
+
+class LoginError(ServiceError):
+    """The Copernicus login is missing or wrong."""
 
 
 @dataclass(frozen=True)
@@ -121,7 +127,7 @@ class _Copernicus:
         try:
             self._token = answer.json()["access_token"]
         except (requests.RequestException, KeyError, TypeError):
-            raise RadarError("The answer of the Copernicus login could not be read.") from None
+            raise ServiceError("The answer of the Copernicus login could not be read.") from None
 
     def _post(self, url: str, **options: Any) -> Any:
         """Sends one request. Repeats it when the service is busy or briefly down."""
@@ -131,10 +137,13 @@ class _Copernicus:
                 answer = self._session.post(url, timeout=TIMEOUT, **options)
             except requests.RequestException as exc:
                 if attempt == TRIES:
-                    raise RadarError(f"Copernicus cannot be reached: {type(exc).__name__}") from None
+                    raise ServiceError(f"Copernicus cannot be reached: {type(exc).__name__}") from None
             else:
                 if answer.status_code == 429:
-                    pause = float(answer.headers.get("Retry-After") or pause * 1000) / 1000  # milliseconds
+                    try:
+                        pause = float(answer.headers["Retry-After"]) / 1000  # milliseconds
+                    except (KeyError, ValueError):
+                        pass
                 elif answer.status_code < 500:
                     return answer
                 if attempt == TRIES or pause > LONGEST_WAIT_S:
@@ -150,7 +159,10 @@ class _Copernicus:
         for private in (self._token, self._secret, self._id):
             if private:
                 reason = reason.replace(private, "***")
-        return RadarError(f"Copernicus answered HTTP {answer.status_code}: {reason[:300]}")
+        # Refused, too busy or broken: that would happen to any image.
+        refused = answer.status_code in (401, 403, 429) or answer.status_code >= 500
+        return (ServiceError if refused else RadarError)(
+            f"Copernicus answered HTTP {answer.status_code}: {reason[:300]}")
 
     def process(self, request: Dict[str, Any]) -> bytes:
         for renewed in (False, True):
@@ -163,8 +175,16 @@ class _Copernicus:
             self._token = None
         if answer.status_code != 200:
             raise self._error(answer)
-        self.units_spent += float(answer.headers.get("x-processingunits-spent", 0))
+        self.units_spent += self._price(answer, request)
         return answer.content
+
+    @staticmethod
+    def _price(answer: Any, request: Dict[str, Any]) -> float:
+        try:
+            return float(answer.headers["x-processingunits-spent"])
+        except (KeyError, ValueError):
+            logger.warning("Copernicus did not send x-processingunits-spent. The units are estimated.")
+            return request["output"]["width"] * request["output"]["height"] * UNITS_PER_PIXEL
 
 
 def _request(image: Mapping[str, Any], bounds: Bounds) -> Dict[str, Any]:
@@ -220,7 +240,8 @@ def _pieces(width: int, height: int) -> Iterator[Window]:
 def fetch_image(image: Mapping[str, Any], target: Path, session: Any = None) -> FetchResult:
     """Downloads one image from the `images` table to `target`.
 
-    On any failure it raises RadarError with the units spent so far and leaves no file.
+    On any failure it raises RadarError and leaves no file. Whatever ends the download,
+    also a stop signal, carries the units spent so far in `units_spent`.
     """
     sea = sea_part(image["footprint"])
     if sea is None:
@@ -231,12 +252,9 @@ def fetch_image(image: Mapping[str, Any], target: Path, session: Any = None) -> 
         valid_share = min(1.0, with_data * GRID_M ** 2 / 1e6 / sea.area_km2)
         if valid_share < MIN_VALID_SHARE:
             raise RadarError("No radar data returned.")
-    except RadarError as exc:
+    except BaseException as exc:
         target.unlink(missing_ok=True)
         exc.units_spent = service.units_spent
-        raise
-    except BaseException:
-        target.unlink(missing_ok=True)
         raise
     return FetchResult(units_spent=service.units_spent, valid_share=round(valid_share, 3))
 

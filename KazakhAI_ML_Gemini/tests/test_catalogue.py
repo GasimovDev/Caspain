@@ -7,7 +7,7 @@ import pytest
 import requests
 
 from src.images import catalogue
-from src.images.catalogue import SEARCH_URL, CatalogueError, find_images, search_window
+from src.images.catalogue import SEARCH_URL, CatalogueError, Found, find_images, search_window
 
 # Real answers of 28 December 2026 for 24 to 27 December with 4 images a page.
 # Only the parts that nobody reads (assets, storage and login details) were cut out.
@@ -52,7 +52,7 @@ def one_page(**changes):
 
 def test_both_pages_are_read():
     service = Service(*map(Answer, PAGES))
-    images = find_images(START, END, service)
+    images = find_images(START, END, service).images
     # Seven images touch the search box. Two of them show no watched sea.
     assert [i.image_id[49:-4] for i in images] == [
         "006070_00BC16_AD48", "006048_00BB48_6FD5", "006048_00BB48_C050", "006048_00BB48_16C1", "006048_00BB48_2A9D"]
@@ -63,7 +63,7 @@ def test_both_pages_are_read():
     assert second[1]["token"] == next_link(PAGES[0])["body"]["token"]
 
 def test_what_is_known_about_an_image():
-    image = find_images(START, END, Service(Answer(one_page())))[0]
+    image = find_images(START, END, Service(Answer(one_page()))).images[0]
     real = PAGES[0]["features"][2]
     assert image.image_id == real["id"]
     assert image.platform == "sentinel-1d"
@@ -93,26 +93,35 @@ def test_other_places_and_modes_are_left_out():
     away = one_page()
     away["features"][0]["geometry"] = {"type": "Polygon", "coordinates": [
         [[34, 42], [36, 42], [36, 44], [34, 44], [34, 42]]]}
-    assert find_images(START, END, Service(Answer(away))) == []
-    assert find_images(START, END, Service(Answer(one_page(**{"sar:instrument_mode": "EW"})))) == []
-    assert find_images(START, END, Service(Answer(one_page(**{"sar:polarizations": ["VV"]})))) == []
+    assert find_images(START, END, Service(Answer(away))) == Found([], 0)
+    assert find_images(START, END, Service(Answer(one_page(**{"sar:instrument_mode": "EW"})))) == Found([], 0)
+    assert find_images(START, END, Service(Answer(one_page(**{"sar:polarizations": ["VV"]})))) == Found([], 0)
 
 def test_one_unreadable_entry_does_not_hide_the_others(caplog):
     page = {**copy.deepcopy(PAGES[0]), "links": []}
-    whole = {i.image_id for i in find_images(START, END, Service(Answer(page)))}
+    whole = {i.image_id for i in find_images(START, END, Service(Answer(page))).images}
     broken = page["features"][2]
     del broken["properties"]["start_datetime"]
-    assert {i.image_id for i in find_images(START, END, Service(Answer(page)))} == whole - {broken["id"]}
+    assert {i.image_id for i in find_images(START, END, Service(Answer(page))).images} == whole - {broken["id"]}
     assert broken["id"] in caplog.text
+    assert find_images(START, END, Service(Answer(page))).unreadable == 1
 
 def test_name_that_is_not_a_product_name_is_refused(caplog):
-    page = one_page()
+    page = {**copy.deepcopy(PAGES[0]), "links": []}
     page["features"][0]["id"] = "../../etc/passwd"
-    assert find_images(START, END, Service(Answer(page))) == []
+    found = find_images(START, END, Service(Answer(page)))
+    assert found.unreadable == 1 and not any("passwd" in i.image_id for i in found.images)
+
+def test_changed_catalogue_is_an_error_and_not_an_empty_answer():
+    page = {**copy.deepcopy(PAGES[0]), "links": []}
+    for entry in page["features"]:
+        entry["properties"]["start_time"] = entry["properties"].pop("start_datetime")
+    with pytest.raises(CatalogueError, match="may have changed: 3 entries could not be read"):
+        find_images(START, END, Service(Answer(page)))
 
 def test_short_outage_is_survived(waits):
     service = Service(Answer({}, 503), requests.ConnectionError("reset"), Answer(one_page()))
-    assert len(find_images(START, END, service)) == 1
+    assert len(find_images(START, END, service).images) == 1
     assert waits == [1, 2]
 
 @pytest.mark.parametrize("answer", [Answer({}, 503), Answer("<html>"), requests.ConnectionError("reset")])
@@ -129,7 +138,7 @@ def test_refused_request_is_not_repeated():
     assert len(service.asked) == 1
 
 def test_same_image_is_stored_once(db):
-    images = find_images(START, END, Service(Answer(one_page())))
+    images = find_images(START, END, Service(Answer(one_page()))).images
     assert db.add_images(images) == 1
     assert db.add_images(images) == 0
     assert db.add_images([]) == 0

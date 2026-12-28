@@ -19,7 +19,6 @@ if str(project_root) not in sys.path:
 
 from src.forecasting.caspian_mask import water_mask
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
 logger = logging.getLogger("LagrangianDriftEngine")
 
 class CaspianLagrangianDriftEngine:

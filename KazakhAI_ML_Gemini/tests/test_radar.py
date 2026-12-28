@@ -15,7 +15,7 @@ from rasterio.transform import from_bounds
 
 from src.area.area import CRS, sea_mask, sea_part
 from src.images import radar
-from src.images.radar import PROCESS_URL, TOKEN_URL, LoginError, RadarError, fetch_image, to_db
+from src.images.radar import PROCESS_URL, TOKEN_URL, LoginError, RadarError, ServiceError, fetch_image, to_db
 
 NAME = "S1D_IW_GRDH_1SDV_20261224T142152_20261224T142225_006048_00BB48_6FD5_COG"
 ACQUISITION = NAME[:62]
@@ -65,7 +65,7 @@ class Service:
         assert headers["Accept"] == "application/tar"
         if self.problems:
             problem = self.problems.pop(0)
-            if isinstance(problem, Exception):
+            if isinstance(problem, BaseException):
                 raise problem
             if problem is not None:
                 return problem
@@ -236,3 +236,47 @@ def test_wrong_login_and_missing_login_are_clear(target, monkeypatch):
     monkeypatch.setenv("CDSE_CLIENT_SECRET", " ")
     with pytest.raises(LoginError, match="CDSE_CLIENT_ID and CDSE_CLIENT_SECRET are not set"):
         fetch_image(AKTAU, target, Service())
+
+@pytest.mark.parametrize("problem", [Answer(401), Answer(403), Answer(429), Answer(503), requests.ConnectionError("x")])
+def test_trouble_with_the_service_is_not_the_images_fault(target, problem):
+    with pytest.raises(ServiceError):
+        fetch_image(AKTAU, target, Service(problems=[problem] * 9))
+
+@pytest.mark.parametrize("problem", [Answer(400), Answer(200, b"not a tar file")])
+def test_trouble_with_one_image_is_told_apart(target, problem):
+    with pytest.raises(RadarError) as failure:
+        fetch_image(AKTAU, target, Service(problems=[problem] * 9))
+    assert not isinstance(failure.value, ServiceError)
+
+def test_login_service_that_is_down_is_a_service_problem(target):
+    class Down(Service):
+        def post(self, url, **options):
+            return Answer(503)
+    with pytest.raises(ServiceError) as failure:
+        fetch_image(AKTAU, target, Down())
+    assert not isinstance(failure.value, LoginError)
+
+def test_unusual_waiting_time_is_not_a_crash(target, waits):
+    date = Answer(429, headers={"Retry-After": "Mon, 28 Dec 2026 12:00:00 GMT"})
+    assert fetch_image(AKTAU, target, Service(problems=[date])).valid_share == 1.0
+    assert waits == [5.0]
+
+def test_units_are_known_when_the_download_is_stopped(target):
+    class Stop(BaseException):
+        pass
+    with pytest.raises(Stop) as stop:
+        fetch_image(OPEN_SEA, target, Service(problems=[None, None, Stop()]))
+    assert stop.value.units_spent == 3.0 and not target.exists()
+
+def test_missing_unit_count_is_estimated(target, caplog):
+    class Silent(Service):
+        def piece(self, request):
+            answer = super().piece(request)
+            answer.headers = {}
+            return answer
+    service = Silent()
+    spent = fetch_image(AKTAU, target, service).units_spent
+    output = service.requests[0]["output"]
+    # Measured on 28 December 2026: 0.32 units for 250 x 250 pixels.
+    assert spent == pytest.approx(output["width"] * output["height"] / 250 ** 2 * 0.32, rel=0.02)
+    assert "x-processingunits-spent" in caplog.text

@@ -29,11 +29,11 @@ This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://git
 ```
 
 The API and the worker are separate programs, so a slow download never slows an answer. They share one
-PostgreSQL database. Images are kept in a storage bucket, or in a local folder while no bucket is set.
+PostgreSQL database. Images are kept in a storage bucket, or in a local folder on your own computer.
 
 ## Run it locally
 
-Needs Python 3.11 or newer and PostgreSQL 14 or newer. If you have Docker, this starts a database:
+Needs Python 3.12 or newer and PostgreSQL 14 or newer. If you have Docker, this starts a database:
 
 ```bash
 docker run -d --name caspian-db -p 5432:5432 \
@@ -48,9 +48,11 @@ export DATABASE_URL=postgresql://caspian:local-only@localhost/caspian    # Windo
 ./run.sh          # Windows: run.bat     → the API on http://localhost:8000
 ```
 
-And in a second terminal, with the same `DATABASE_URL`:
+And in a second terminal, also in `KazakhAI_ML_Gemini/`:
 
 ```bash
+export DATABASE_URL=postgresql://caspian:local-only@localhost/caspian    # the same as above
+export IMAGE_DIR=data/images   # where to keep the images
 source .venv/bin/activate      # Windows: .venv\Scripts\activate
 python -m src.worker                                     # runs until you stop it
 python -m src.worker --from 2025-08-16 --to 2025-08-18   # or: fetches 16 and 17 August once
@@ -78,7 +80,7 @@ it, new images are listed as `waiting`.
 | `PORT` | API | `8000` | HTTP port. Railway sets it. |
 | `CDSE_CLIENT_ID`, `CDSE_CLIENT_SECRET` | worker | not set | Copernicus login (an OAuth client). |
 | `BUCKET`, `ENDPOINT`, `REGION`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY` | worker | not set | Storage bucket for the images, S3-compatible. |
-| `IMAGE_DIR` | worker | `data/images` | Folder for the images while `BUCKET` is not set. |
+| `IMAGE_DIR` | worker | not set | Folder for the images, for use on your own computer. Without it and without `BUCKET`, nothing is downloaded. |
 
 Never put keys or passwords in the repo.
 

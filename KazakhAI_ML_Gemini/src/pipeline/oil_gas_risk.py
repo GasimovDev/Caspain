@@ -16,7 +16,6 @@ from typing import Dict, Any, List, Optional
 from src.infrastructure.assets import build_asset_catalog, haversine_km
 from src.storage.db import Database
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
 logger = logging.getLogger("OilGasRiskEngine")
 
 # Pollution-type impact multipliers against fixed energy infrastructure.

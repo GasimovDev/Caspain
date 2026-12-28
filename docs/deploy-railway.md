@@ -72,7 +72,7 @@ Never put any of these in the repo or in a chat.
 3. Open the bucket, then **Credentials**, then **Add to Service**, and pick `worker`. Do not choose read-only
    access, because the worker writes files. This adds `BUCKET`,
    `ENDPOINT`, `REGION`, `ACCESS_KEY_ID` and `SECRET_ACCESS_KEY`. Check that they have exactly these names.
-   Without `BUCKET` the worker saves images inside its own container, and they are lost at the next deployment.
+   Without `BUCKET` the worker downloads nothing and says so in `images.last_error`.
 4. In **Settings**:
    - **Start Command**: `python -m src.worker`
    - **Healthcheck Path**: leave it empty, because the worker has no web address
@@ -87,7 +87,8 @@ Press **Deploy**, wait a few minutes and open `https://<your address>/api/v1/hea
 | :--- | :--- | :--- |
 | `background_scheduler.status` | `active` | The worker is not running. Read its logs. |
 | `images.last_search_at` | A time in the last 30 minutes | The catalogue cannot be reached. See `images.last_error`. |
-| `images.waiting` | Goes down over the first hour | See `images.last_error`. It names a wrong login, a bucket problem or a used-up quota. |
+| `images.waiting` | Goes down over the first hour | See `images.last_error`. It names a wrong login, a bucket problem, a used-up quota or a service that is away. The worker goes on by itself once that is solved. |
+| `images.failed` | 0 | These images were tried five times and given up. `/api/v1/images?status=failed` says why. Step 7 tries them again. |
 | `database_counts.weather_records` | Above 0 | The weather service cannot be reached. Read the worker's logs. |
 
 `images.last_error` keeps the latest problem even after it is solved, so look at its time.
@@ -96,8 +97,17 @@ The first start fetches the images of the last two to three days. After that the
 
 ## 7. Fetch a past period
 
-With the [Railway CLI](https://docs.railway.com/cli/ssh) you can run a command inside the running worker. The
-`--to` day itself is not included, so this fetches 16 and 17 August:
+This also gives images that were given up a new chance. It needs the [Railway CLI](https://docs.railway.com/cli) on
+your computer, a program for the terminal. Set it up once:
+
+```bash
+npm install -g @railway/cli    # needs Node.js. The link above shows other ways
+railway login                  # opens the browser
+railway link                   # asks for the project
+```
+
+Then run a command inside the running worker. The `--to` day itself is not included, so this fetches 16 and 17
+August:
 
 ```bash
 railway ssh --service worker -- python -m src.worker --from 2025-08-16 --to 2025-08-18

@@ -8,11 +8,13 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import psycopg
 import pytest
 
-from src.images.catalogue import CatalogueError, CatalogueImage
+import src.worker as worker_module
+from src.images.catalogue import CatalogueError, CatalogueImage, Found
 from src.images.files import FileError, SavedFile
-from src.images.radar import FetchResult, LoginError, RadarError
+from src.images.radar import FetchResult, LoginError, RadarError, ServiceError
 from src.storage.db import Database
 from src.worker import MONTHLY_UNITS, Worker, main
 
@@ -33,7 +35,8 @@ class World:
         self.db, self.now = db, START
         self.catalogue, self.windows, self.fetched = [], [], []
         self.radar_problem = self.catalogue_problem = self.files_problem = self.refresh_problem = None
-        self.refreshes = 0
+        self.refreshes = self.unreadable = 0
+        self.radar_problem_with, self.content = None, b"pixels of "
 
     def worker(self):
         return Worker(self.db, clock=lambda: self.now, find=self.find, fetch=self.fetch,
@@ -43,13 +46,13 @@ class World:
         self.windows.append((start, end))
         if self.catalogue_problem:
             raise self.catalogue_problem
-        return list(self.catalogue)
+        return Found(list(self.catalogue), self.unreadable)
 
     def fetch(self, image, target):
         self.fetched.append(image["image_id"])
-        if self.radar_problem:
+        if self.radar_problem and self.radar_problem_with in (None, image["image_id"]):
             raise self.radar_problem
-        target.write_bytes(b"pixels of " + image["image_id"].encode())
+        target.write_bytes(self.content + image["image_id"].encode())
         return FetchResult(units_spent=42.5, valid_share=0.98)
 
     def check_files(self):
@@ -79,7 +82,7 @@ def test_new_image_ends_up_stored(world, db, tmp_path):
     work(world.worker())
     row = db.image(picture(1).image_id)
     assert row["status"] == "stored" and row["attempts"] == 1 and row["last_error"] is None
-    assert row["file_key"] == f"radar/2026/12/{picture(1).image_id}.tif"
+    assert row["file_key"] == f"radar/2026/12/{picture(1).image_id}-{row['file_sha256'][:12]}.tif"
     stored = tmp_path / "images" / row["file_key"]
     assert stored.read_bytes() == b"pixels of " + picture(1).image_id.encode()
     assert row["file_bytes"] == stored.stat().st_size and len(row["file_sha256"]) == 64
@@ -94,13 +97,13 @@ def test_oldest_image_comes_first_and_each_only_once(world):
     assert world.fetched == [picture(n).image_id for n in (1, 2, 3)]
 
 def test_failed_image_is_tried_again(world, db):
-    world.catalogue, world.radar_problem = [picture(1)], RadarError("Copernicus answered HTTP 502", units_spent=2.0)
+    world.catalogue, world.radar_problem = [picture(1)], RadarError("Copernicus answered HTTP 400", units_spent=2.0)
     worker, name = world.worker(), picture(1).image_id
     for attempt, delay in enumerate((10 * MINUTE, HOUR, 6 * HOUR, 24 * HOUR), start=1):
         work(worker)
         row = db.image(name)
         assert (row["status"], row["attempts"], row["last_error"]) == (
-            "waiting", attempt, "Copernicus answered HTTP 502")
+            "waiting", attempt, "Copernicus answered HTTP 400")
         assert row["next_try_at"] == world.now + delay
         world.now += delay - MINUTE
         work(worker)
@@ -108,8 +111,9 @@ def test_failed_image_is_tried_again(world, db):
         world.now += MINUTE
     work(worker)
     row = db.image(name)
-    assert (row["status"], row["attempts"], row["last_error"]) == ("failed", 5, "Copernicus answered HTTP 502")
+    assert (row["status"], row["attempts"], row["last_error"]) == ("failed", 5, "Copernicus answered HTTP 400")
     assert row["units_spent"] == 10.0
+    assert db.worker_status()["last_error"] == f"{name} was given up: Copernicus answered HTTP 400"
     world.now += 48 * HOUR
     work(worker)
     assert len(world.fetched) == 5
@@ -244,6 +248,88 @@ def test_wrong_settings_do_not_use_up_the_attempts(world, db, what, problem):
     work(worker)
     assert db.image(picture(1).image_id)["status"] == db.image(picture(2).image_id)["status"] == "stored"
 
+@pytest.mark.parametrize("problem", ["Copernicus answered HTTP 403: Insufficient processing units",
+                                     "Copernicus answered HTTP 503: no reason given"])
+def test_no_image_is_given_up_while_copernicus_is_away(world, db, problem):
+    world.catalogue = [picture(n) for n in (1, 2, 3)]
+    world.radar_problem = ServiceError(problem, units_spent=1.0)
+    worker = world.worker()
+    for _ in range(4 * 24 * 2):                  # two days, looking every quarter of an hour
+        work(worker)
+        world.now += 15 * MINUTE
+    assert len(world.fetched) <= 4 * 24 * 2      # and Copernicus is not flooded with requests
+    assert db.count_images() == {"waiting": 3}
+    assert db.worker_status()["last_error"] == problem
+    world.radar_problem = None
+    for _ in range(3):
+        work(worker)
+        world.now += 15 * MINUTE
+    assert db.count_images() == {"stored": 3}
+
+def test_image_that_copernicus_cannot_make_does_not_block_the_others(world, db):
+    bad = picture(1).image_id
+    world.catalogue = [picture(n) for n in (1, 2, 3)]
+    world.radar_problem, world.radar_problem_with = ServiceError("Copernicus answered HTTP 500"), bad
+    worker = world.worker()
+    for _ in range(4):
+        work(worker)
+        world.now += 15 * MINUTE
+    assert db.count_images() == {"stored": 2, "waiting": 1}
+    for _ in range(40):                          # it has its five tries, then it is given up
+        work(worker)
+        world.now += HOUR
+    row = db.image(bad)
+    assert (row["status"], row["attempts"], row["last_error"]) == ("failed", 5, "Copernicus answered HTTP 500")
+
+def test_entries_that_cannot_be_read_are_reported(world, db):
+    world.catalogue, world.unreadable = [picture(1)], 2
+    work(world.worker())
+    assert db.image(picture(1).image_id)["status"] == "stored"
+    assert db.worker_status()["last_error"] == "2 catalogue entries could not be read. The log has their names."
+
+def test_database_that_restarts_at_the_last_moment_costs_nothing(world, db, monkeypatch):
+    world.catalogue, calls, waits = [picture(1)], [], []
+    keep = db.image_stored
+    def flaky(*arguments):
+        calls.append(arguments)
+        if len(calls) < 3:
+            raise psycopg.OperationalError("the connection is lost")
+        keep(*arguments)
+    monkeypatch.setattr(db, "image_stored", flaky)
+    monkeypatch.setattr(worker_module.time, "sleep", waits.append)
+    work(world.worker())
+    row = db.image(picture(1).image_id)
+    assert (row["status"], row["units_spent"]) == ("stored", 42.5)
+    assert len(world.fetched) == 1 and len(waits) == 2
+
+def test_other_pixels_after_a_lost_update_do_not_block_the_image(world, db, monkeypatch, tmp_path):
+    world.catalogue = [picture(1)]
+    keep = db.image_stored
+    monkeypatch.setattr(worker_module.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(db, "image_stored", lambda *a: (_ for _ in ()).throw(psycopg.OperationalError("lost")))
+    worker = world.worker()
+    with pytest.raises(psycopg.OperationalError):
+        worker.tick()                            # the file is there, the row does not know it
+    monkeypatch.setattr(db, "image_stored", keep)
+    world.now += 2 * HOUR
+    world.content = b"slightly different pixels of "
+    work(worker)
+    row = db.image(picture(1).image_id)
+    assert row["status"] == "stored"
+    assert (tmp_path / "images" / row["file_key"]).read_bytes().startswith(world.content)
+
+def test_unexpected_trouble_in_a_round_is_reported(world, db, monkeypatch):
+    class Enough(BaseException):
+        pass
+    def rest(seconds):
+        raise Enough
+    monkeypatch.setattr(worker_module.time, "sleep", rest)
+    world.files_problem = ZeroDivisionError("secret detail")
+    db.add_images([picture(1)])
+    with pytest.raises(Enough):
+        world.worker().run()
+    assert db.worker_status()["last_error"] == "The last round failed: ZeroDivisionError"
+
 def test_same_problem_is_logged_once(world, caplog):
     world.catalogue, world.files_problem = [picture(1)], FileError("no bucket")
     worker = world.worker()
@@ -273,6 +359,21 @@ def test_past_period_is_fetched_once(world, db):
     assert world.worker().run_period(datetime(2025, 8, 16, tzinfo=timezone.utc), datetime(2025, 8, 18, tzinfo=timezone.utc)) == {"stored": 2}
     assert len(world.fetched) == 2
 
+def test_past_period_also_takes_downloads_that_died(world, db):
+    world.catalogue = [picture(1)]
+    db.add_images(world.catalogue)
+    db.claim_image(START - 5 * HOUR)
+    assert world.worker().run_period(START - 24 * HOUR, START) == {"stored": 1}
+
+@pytest.mark.parametrize("counts,problem,expected", [
+    ({"stored": 3}, None, None),
+    ({"stored": 2, "waiting": 1}, "Copernicus answered HTTP 503", "Copernicus answered HTTP 503\nThe images that "
+     "are still waiting are fetched by the running worker, or by the same command later."),
+    ({"stored": 2, "fetching": 1}, None, "The running worker is still fetching some of these images."),
+    ({"stored": 2, "failed": 1}, None, "Some images were given up. The reasons are in /api/v1/images?status=failed.")])
+def test_command_says_what_is_missing(counts, problem, expected):
+    assert worker_module.what_is_missing(counts, problem) == expected
+
 @pytest.mark.parametrize("arguments", [["--from", "2025-08-16"], ["--from", "2025-08-18", "--to", "2025-08-16"],
                                        ["--from", "yesterday", "--to", "2025-08-16"]])
 def test_unclear_period_is_refused(arguments):
@@ -286,7 +387,7 @@ def test_stop_signal_ends_a_running_download_at_once(db, database_url, tmp_path)
     program = textwrap.dedent("""
         import time
         import src.worker as w
-        w.find_images = lambda start, end: []
+        w.find_images = lambda start, end: w.Found([], 0)
         w.refresh_everything = lambda db: None
         def endless(image, target):
             target.write_bytes(b"half")
@@ -296,7 +397,8 @@ def test_stop_signal_ends_a_running_download_at_once(db, database_url, tmp_path)
         w.main([])
     """)
     root = Path(__file__).resolve().parent.parent
-    process = subprocess.Popen([sys.executable, "-c", program], cwd=root, stdout=subprocess.PIPE, text=True,
+    process = subprocess.Popen([sys.executable, "-c", program], cwd=root, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True,
                                env={**os.environ, "DATABASE_URL": database_url, "IMAGE_DIR": str(tmp_path)})
     half = Path(process.stdout.readline().strip())
     assert half.exists() and db.image(picture(1).image_id)["status"] == "fetching"
@@ -306,3 +408,5 @@ def test_stop_signal_ends_a_running_download_at_once(db, database_url, tmp_path)
     row = db.image(picture(1).image_id)
     assert (row["status"], row["attempts"]) == ("waiting", 0)   # not the image's fault
     assert not half.exists()
+    lines = process.stderr.read().splitlines()
+    assert lines and all(line[:2] == "20" for line in lines)     # every line starts with the date

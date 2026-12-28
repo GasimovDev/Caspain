@@ -72,7 +72,7 @@ class Database:
         try:
             psycopg.connect(url, connect_timeout=CONNECT_TIMEOUT_SECONDS).close()
         except psycopg.OperationalError as exc:
-            reason = str(exc).strip().splitlines()[-1]
+            reason = str(exc).strip().splitlines()[0]
             raise DatabaseError(f"The database in DATABASE_URL cannot be reached: {reason}") from None
         self._current = threading.local()
         self._pool = ConnectionPool(
@@ -244,18 +244,20 @@ class Database:
                   (now, saved.key, saved.sha256, saved.bytes, result.valid_share, result.units_spent,
                    image["image_id"], image["attempts"]))
 
-    def image_failed(self, image: Dict[str, Any], reason: str, units: float, now: datetime) -> None:
-        """Plans the next attempt, or gives the image up after the last one."""
+    def image_failed(self, image: Dict[str, Any], reason: str, units: float, now: datetime) -> bool:
+        """Plans the next attempt, or gives the image up after the last one. True if it was given up."""
         last = image["attempts"] > len(RETRY_AFTER)
         next_try = None if last else now + RETRY_AFTER[image["attempts"] - 1]
         self._run("UPDATE images SET status = %s, next_try_at = %s, last_error = %s, "
                   f"units_spent = units_spent + %s {self._SAME_ATTEMPT}",
                   ("failed" if last else "waiting", next_try, reason, units, image["image_id"], image["attempts"]))
+        return last
 
-    def release_image(self, image: Dict[str, Any], units: float) -> None:
-        """Puts an image back as if the attempt had not happened."""
-        self._run("UPDATE images SET status = 'waiting', attempts = attempts - 1, "
-                  f"units_spent = units_spent + %s {self._SAME_ATTEMPT}", (units, image["image_id"], image["attempts"]))
+    def release_image(self, image: Dict[str, Any], units: float, next_try: Optional[datetime] = None) -> None:
+        """Puts an image back as if the attempt had not happened, to be tried at `next_try` or right away."""
+        self._run("UPDATE images SET status = 'waiting', attempts = attempts - 1, next_try_at = %s, "
+                  f"units_spent = units_spent + %s {self._SAME_ATTEMPT}",
+                  (next_try, units, image["image_id"], image["attempts"]))
 
     def recover_stuck(self, now: datetime) -> None:
         """Puts back images whose worker died in the middle of a download."""

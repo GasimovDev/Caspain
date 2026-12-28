@@ -12,7 +12,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlparse
 
 import numpy as np
@@ -51,6 +51,11 @@ class CatalogueImage:
     relative_orbit: Optional[int]
     footprint: Dict[str, Any]
     sea_area_km2: float
+
+
+class Found(NamedTuple):
+    images: List[CatalogueImage]
+    unreadable: int  # entries of the catalogue that we could not understand
 
 
 def search_window(last_success: Optional[datetime], now: datetime) -> Tuple[datetime, datetime]:
@@ -118,8 +123,12 @@ def _read(entry: Dict[str, Any]) -> Optional[CatalogueImage]:
     )
 
 
-def find_images(start: datetime, end: datetime, session: Any = None) -> List[CatalogueImage]:
-    """All radar images taken between two times that show enough of the watched sea."""
+def find_images(start: datetime, end: datetime, session: Any = None) -> Found:
+    """All radar images taken between two times that show enough of the watched sea.
+
+    If entries cannot be read and no image is left, the format of the catalogue has probably
+    changed. That is an error, so that nobody takes it for a quiet day.
+    """
     points = np.vstack([np.array(ring) for polygon in watched_area()["coordinates"] for ring in polygon])
     times = "/".join(t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") for t in (start, end))
     body = {
@@ -128,14 +137,17 @@ def find_images(start: datetime, end: datetime, session: Any = None) -> List[Cat
         "datetime": times,
         "limit": PAGE_SIZE,
     }
-    images = []
+    images, unreadable = [], 0
     for page in _pages(session or requests.Session(), body):
         for entry in page.get("features", []):
             try:
                 image = _read(entry)
             except (KeyError, TypeError, ValueError) as exc:
                 logger.error(f"Catalogue entry {entry.get('id')!r} cannot be read: {exc!r}")
+                unreadable += 1
                 continue
             if image is not None:
                 images.append(image)
-    return images
+    if unreadable and not images:
+        raise CatalogueError(f"The Copernicus catalogue may have changed: {unreadable} entries could not be read")
+    return Found(images, unreadable)

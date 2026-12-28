@@ -20,7 +20,7 @@ def images(client, db):
     """One stored, one given up, one waiting, taken a day apart."""
     add(db, "STORED", DAY)
     db.image_stored(db.claim_image(NOW), SavedFile("radar/2025/08/STORED.tif", "ab" * 32, 12_345_678),
-                    FetchResult(units_spent=60.5, valid_share=0.97), NOW)
+                    FetchResult(units_spent=60.4801, valid_share=0.97), NOW)
     add(db, "FAILED", DAY + timedelta(days=1))
     for attempt in range(5):
         db.image_failed(db.claim_image(NOW + timedelta(days=attempt * 2)), "No radar data returned.", 1.0, NOW)

@@ -79,7 +79,8 @@ def test_unreachable_database_stops_the_server(monkeypatch, caplog, host):
         with TestClient(app_module.app):
             pass
     assert time.monotonic() - began < 15
-    assert "cannot be reached" in str(failure.value)
+    assert "cannot be reached" in str(failure.value) and host.split(":")[0] in str(failure.value)
+    assert "\n" not in str(failure.value)
     assert "s3cret" not in str(failure.value) + caplog.text
 
 @pytest.mark.parametrize("password", ["s3cret@word", "s3cret/word", "s3cret%word"])

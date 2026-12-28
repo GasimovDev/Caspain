@@ -1,4 +1,2 @@
-# Local development: the server plus numpy for the drift engine.
-# Railway uses requirements-server.txt.
+# Local development. The deployed server uses requirements-server.txt.
 -r requirements-server.txt
-numpy>=1.23.0

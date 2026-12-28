@@ -85,9 +85,9 @@ def try_image(service, image):
 
 def main():
     now = datetime.now(timezone.utc)
-    recent = sorted(find_images(now - timedelta(days=14), now), key=lambda i: i.captured_at, reverse=True)
+    recent = sorted(find_images(now - timedelta(days=14), now).images, key=lambda i: i.captured_at, reverse=True)
     choices = {name: [i for i in recent if i.platform == name] for name in sorted({i.platform for i in recent})}
-    choices["the past image"] = find_images(*PAST)
+    choices["the past image"] = find_images(*PAST).images
     session = requests.Session()
     try_currents(session)
     failed = False

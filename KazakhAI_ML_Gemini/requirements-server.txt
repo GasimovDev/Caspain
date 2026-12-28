@@ -1,9 +1,10 @@
-# What the deployed server needs. Keep it small.
-fastapi>=0.100.0
-uvicorn>=0.22.0
-pydantic>=2.0.0
-psycopg[binary,pool]>=3.2
-numpy>=1.26
-rasterio>=1.4
-requests>=2.31
-boto3>=1.36
+# What the deployed server needs. Keep it small. The versions are fixed, so that a rebuild
+# runs what was tested. To update them, change the numbers and run the tests.
+fastapi==0.169.1
+uvicorn==0.58.0
+pydantic==2.14.4
+psycopg[binary,pool]==3.3.11
+numpy==2.5.5
+rasterio==1.5.2
+requests==2.34.2
+boto3==1.45.8

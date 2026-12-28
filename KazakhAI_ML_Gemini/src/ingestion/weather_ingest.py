@@ -19,7 +19,6 @@ from typing import Dict, Any, List, Optional
 
 from src.storage.db import Database, open_database
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
 logger = logging.getLogger("WeatherIngest")
 
 # (station, lat, lon) reference points around the Caspian rim.

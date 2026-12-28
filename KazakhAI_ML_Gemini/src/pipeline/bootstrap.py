@@ -13,7 +13,6 @@ from src.storage.db import LOCK_REFRESH, Database
 from src.infrastructure.assets import build_asset_catalog
 from src.pipeline.oil_gas_risk import OilGasRiskEngine
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
 logger = logging.getLogger("BootstrapOrchestrator")
 
 

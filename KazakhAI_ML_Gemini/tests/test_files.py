@@ -79,3 +79,19 @@ def test_bucket_name_goes_into_the_host_name(monkeypatch):
     client, bucket = files._bucket()
     address = client.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": "radar/A.tif"})
     assert address.startswith("https://caspian.t3.storageapi.dev/radar/A.tif?")
+
+def test_images_need_a_place_that_someone_chose(tmp_path, monkeypatch):
+    for name in ("BUCKET", "IMAGE_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(files.FileError, match="Neither BUCKET nor IMAGE_DIR is set"):
+        files.check()
+    with pytest.raises(files.FileError, match="Neither BUCKET nor IMAGE_DIR is set"):
+        files.save(file(tmp_path, b"x"), "radar/A.tif")
+
+def test_badly_written_bucket_address_is_a_clear_error(monkeypatch):
+    for name, value in {"BUCKET": "caspian", "ENDPOINT": "t3.storageapi.dev", "REGION": "auto",
+                        "ACCESS_KEY_ID": "test-id", "SECRET_ACCESS_KEY": "s3cret-word"}.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(files.FileError, match="ENDPOINT must be an address that starts with https://") as failure:
+        files.check()
+    assert "s3cret" not in str(failure.value)
