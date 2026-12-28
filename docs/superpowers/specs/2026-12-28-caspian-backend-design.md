@@ -43,7 +43,7 @@ Radar, wind and training images are available. Sea currents are the one real gap
 
 **Radar budget.** Covering the whole Caspian at 40 m would use about 8,500 of the 10,000 free units a month. That is an estimate from the [published unit formula](https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/Overview/ProcessingUnit.html) and about 14 passes a month. It leaves little room for reruns, which is one reason to start with part of the sea.
 
-**Sea currents.** A [2026 review of Caspian oil spill models](https://www.mdpi.com/2077-1312/14/16/1531) says no widely accessible, detailed current forecast exists for this sea, and calls that the main source of drift error. The Copernicus global model does not say whether it includes the Caspian, so we test that with a login during the build. If it is blank, the forecast stays wind only and says so.
+**Sea currents.** A [2026 review of Caspian oil spill models](https://www.mdpi.com/2077-1312/14/16/1531) says no widely accessible, detailed current forecast exists for this sea, and calls that the main source of drift error. We tested the Copernicus global model on 28 December 2026: it gives currents in the Black Sea and none in the north, middle or south Caspian. So the forecast stays wind only and says so, unless we find another source.
 
 ## What happens to the current code
 
