@@ -6,13 +6,14 @@ them, forecasting where they drift and ranking what to clean up first.
 **Current state (3.0.0): clean start.** The hackathon demo data has been removed. The API runs and
 stores real weather, but it does not detect slicks yet, so the incident list is empty and paused
 panels answer `not_available`. The demo version is kept under the tag `demo-2026-08`.
+This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://github.com/Riad374-code/kazakh_backend).
 
 - What we are building and why: [`docs/superpowers/specs/2026-12-28-caspian-backend-design.md`](docs/superpowers/specs/2026-12-28-caspian-backend-design.md)
 - How step 1 was built: [`docs/superpowers/plans/2026-12-28-clean-start.md`](docs/superpowers/plans/2026-12-28-clean-start.md)
 - API contract for the frontend team: [`frontend_integ.md`](frontend_integ.md)
 
 ```
-kazakh_backend/
+.
 ├── KazakhAI_ML_Gemini/   → the API server (FastAPI) that is deployed
 │   ├── api/              → addresses, admin key check, shared responses
 │   ├── src/              → storage, weather, scheduler, risk, drift and priority engines
