@@ -181,6 +181,9 @@ class Database:
             "image_id", "confirmed_by", "confirmed_at",
         ), incident, key=("incident_id",))
 
+    def withdraw_incident(self, incident_id: str) -> None:
+        self._run("UPDATE incidents SET status = 'withdrawn' WHERE incident_id = %s", (incident_id,))
+
     def insert_forecast(self, frame: Dict[str, Any]) -> None:
         self._save("forecasts", (
             "incident_id", "horizon_week", "forecast_day", "centroid_lat", "centroid_lon",
@@ -422,7 +425,8 @@ class Database:
 
     def patches_of_incident(self, incident_id: str) -> List[Dict[str, Any]]:
         """The patches that belong to an incident by their latest answer. The largest comes first."""
-        return self._all(f"SELECT {self._FIND}, p.outline FROM {self._JUDGED} WHERE r.incident_id = %s "
+        return self._all(f"SELECT {self._FIND}, p.outline, r.review_id, r.reviewer, r.reviewed_at "
+                         f"FROM {self._JUDGED} WHERE r.incident_id = %s "
                          "ORDER BY p.area_km2 DESC, p.patch_id", (incident_id,))
 
     def picture_of(self, patch_id: int) -> Optional[bytes]:

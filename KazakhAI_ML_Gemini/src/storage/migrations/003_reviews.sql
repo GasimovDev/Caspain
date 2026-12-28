@@ -22,7 +22,8 @@ CREATE TABLE reviews (
     reviewer TEXT NOT NULL,
     answer TEXT NOT NULL CHECK (answer IN ('oil', 'not_oil', 'unsure')),
     note TEXT,
-    incident_id TEXT REFERENCES incidents (incident_id),
+    -- Looked at when everything is stored: an incident is built from the answers about its patches.
+    incident_id TEXT REFERENCES incidents (incident_id) DEFERRABLE INITIALLY DEFERRED,
     reviewed_at TIMESTAMPTZ NOT NULL,
     CHECK ((answer = 'oil') = (incident_id IS NOT NULL))
 );

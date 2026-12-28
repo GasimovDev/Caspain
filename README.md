@@ -103,6 +103,7 @@ it, new images are listed as `waiting`.
 | `DATABASE_URL` | both | none, required | Address of the PostgreSQL database. |
 | `REFRESH_INTERVAL_SECONDS` | both | `3600` | Time between weather updates. |
 | `ADMIN_API_KEY` | API | not set | Key for the `/admin` addresses, in English letters and digits. While it is not set, they are closed. |
+| `REVIEWER_KEYS` | API | not set | The people who judge possible slicks, written `name:key,name:key`. A name has 1 to 30 letters, digits, `-` or `_`, and is public. A key has at least 20 English letters, digits or signs, without commas. While it is not set or has a mistake, nobody can answer, and the API's log says why. |
 | `CORS_ORIGINS` | API | `*` | Comma-separated frontend addresses. |
 | `PORT` | API | `8000` | HTTP port. Railway sets it. |
 | `CDSE_CLIENT_ID`, `CDSE_CLIENT_SECRET` | worker | not set | Copernicus login (an OAuth client). |

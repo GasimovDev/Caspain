@@ -78,6 +78,9 @@ def test_answered_find_survives_another_check(db):
     assert kept["patch_id"] == first and new["patch_id"] not in (first, second) and db.picture_of(first) == PNG
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         db._run("DELETE FROM patches")
+    db._run("DELETE FROM patch_pictures WHERE patch_id = %s", (first,))
+    db.recover_stuck(NOW)
+    assert db.count_checks() == {"done": 1}      # a new check would not give it another picture
 
 def test_latest_answer_counts(db):
     (patch,) = found(db, "A", slick())
