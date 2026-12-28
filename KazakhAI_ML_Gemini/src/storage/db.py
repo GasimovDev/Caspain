@@ -230,6 +230,11 @@ class Database:
     def image(self, image_id: str) -> Optional[Dict[str, Any]]:
         return self._one("SELECT * FROM images WHERE image_id = %s", (image_id,))
 
+    def units_this_month(self) -> float:
+        """Copernicus processing units spent on images whose last download began this month (UTC)."""
+        return self._one("SELECT coalesce(sum(units_spent), 0) AS units FROM images "
+                         "WHERE started_at >= date_trunc('month', now())")["units"]
+
     def stats(self) -> Dict[str, Any]:
         counts = self._one(
             "SELECT (SELECT count(*) FROM incidents) AS incidents, "

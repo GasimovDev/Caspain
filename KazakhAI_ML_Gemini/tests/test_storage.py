@@ -1,7 +1,7 @@
 import logging
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -92,3 +92,15 @@ def test_badly_written_address_does_not_show_the_password(monkeypatch, caplog, p
     assert failure.value.__suppress_context__
     assert "s3cret" not in str(failure.value) + caplog.text
     assert "word" not in str(failure.value).replace("password", "") + caplog.text
+
+def test_units_are_counted_from_the_first_of_the_month(db):
+    assert db.units_this_month() == 0
+    now = datetime.now(timezone.utc)
+    this_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    for name, started, units in (("A", this_month, 40.5), ("B", now, 60), ("C", this_month - timedelta(seconds=1), 700),
+                                 ("D", None, 0)):
+        with db.transaction() as conn:
+            conn.execute("INSERT INTO images (image_id, platform, captured_at, capture_ended_at, footprint, "
+                         "sea_area_km2, started_at, units_spent) VALUES (%s, 'x', now(), now(), '{}', 1, %s, %s)",
+                         (name, started, units))
+    assert db.units_this_month() == 100.5

@@ -94,6 +94,7 @@ CREATE TABLE images (
     file_key TEXT,
     file_sha256 TEXT,
     file_bytes BIGINT,
+    valid_share DOUBLE PRECISION,           -- how much of sea_area_km2 has radar data, 0 to 1
     units_spent DOUBLE PRECISION NOT NULL DEFAULT 0, -- Copernicus processing units, all attempts
     found_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     started_at TIMESTAMPTZ,
