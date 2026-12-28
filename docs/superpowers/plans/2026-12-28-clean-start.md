@@ -4,7 +4,7 @@ Dec 28, 2026
 
 After this step the backend shows nothing invented: the incident list starts empty, paused panels say “not available”, wind speed is right, and admin addresses need a key. It carries out step 1 of the approved [Caspian backend design](../specs/2026-12-28-caspian-backend-design.md).
 
-**Merging is your decision.** If Railway deploys from the main branch, merging this pull request empties the live demo. Tell the frontend team first. The old demo stays under the tag `demo-2026-08`.
+**Merging is your decision.** If Railway deploys from the main branch, merging this pull request empties the live demo. Tell the frontend team first. The old demo stays as the first commit of this repo, [`7ce7362`](https://github.com/GasimovDev/Caspain/tree/7ce73623a7729f465c8324a03fce98d3d988d28d).
 
 ## Roadmap
 

@@ -5,7 +5,8 @@ them, forecasting where they drift and ranking what to clean up first.
 
 **Current state (3.0.0): clean start.** The hackathon demo data has been removed. The API runs and
 stores real weather, but it does not detect slicks yet, so the incident list is empty and paused
-panels answer `not_available`. The demo version is kept under the tag `demo-2026-08`.
+panels answer `not_available`. The demo version is kept as the first
+commit, [`7ce7362`](https://github.com/GasimovDev/Caspain/tree/7ce73623a7729f465c8324a03fce98d3d988d28d).
 This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://github.com/Riad374-code/kazakh_backend).
 
 - What we are building and why: [`docs/superpowers/specs/2026-12-28-caspian-backend-design.md`](docs/superpowers/specs/2026-12-28-caspian-backend-design.md)
