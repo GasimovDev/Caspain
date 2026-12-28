@@ -9,7 +9,7 @@ from src.detection.check import CheckResult, PossibleSlick
 from src.images.files import SavedFile
 from src.images.radar import FetchResult
 from src.storage.db import Database
-from tests_support import store_image
+from tests_support import PNG, store_image
 
 NOW = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
 MINUTE, HOUR = timedelta(minutes=1), timedelta(hours=1)
@@ -20,7 +20,7 @@ def store(db, name, captured=NOW - 3 * HOUR):
 
 def slick(score=70, area_km2=4.5):
     return PossibleSlick(outline=OUTLINE, centre_lat=42.05, centre_lon=51.05, area_km2=area_km2, length_km=9.1,
-                         contrast_db=3.2, wind_ms=4.4, score=score)
+                         contrast_db=3.2, wind_ms=4.4, score=score, picture=PNG)
 
 def outcome(*slicks, result="possible_slicks"):
     return CheckResult(result=result, checkable_share=0.8, left_out={"shore": 0.05, "ice": 0.0, "wind": 0.0,
@@ -62,7 +62,7 @@ def test_images_from_before_this_version_get_their_check(database_url, monkeypat
                 conn.execute("INSERT INTO images (image_id, platform, captured_at, capture_ended_at, footprint, "
                              "sea_area_km2, status, file_key, file_sha256, stored_at) VALUES "
                              "(%s, 'x', now(), now(), '{}', 1, %s, 'k', 'c', now())", (name, status))
-    assert db.migrate() == ["002_checks.sql"]
+    assert db.migrate() == ["002_checks.sql", "003_reviews.sql"]
     assert db.count_checks() == {"waiting": 1} and db.claim_check(NOW)["image_id"] == "STORED"
     db.close()
 

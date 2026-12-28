@@ -11,11 +11,11 @@ import logging
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Any, Literal, Optional
+from typing import Annotated, Dict, Any, Literal, Optional
 from contextlib import asynccontextmanager
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Path as InPath, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # Add parent directories to Python path for internal model imports
 current_dir = Path(__file__).resolve().parent
@@ -24,9 +24,11 @@ for p in (str(project_root), str(project_root / "src")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from api.auth import require_admin_key  # noqa: E402
+from api.auth import require_admin_key, require_reviewer, reviewing_problem  # noqa: E402
 from api.responses import not_available  # noqa: E402
 from src.detection.detector import DETECTOR  # noqa: E402
+from src.infrastructure.assets import haversine_km  # noqa: E402
+from src.review import ReviewError, no_such_find, review  # noqa: E402
 from src.storage.db import open_database  # noqa: E402
 from src.worker import MONTHLY_UNITS, REFRESH_EVERY  # noqa: E402
 
@@ -70,6 +72,8 @@ def _run_refresh_with_weather() -> Dict[str, Any]:
 async def lifespan(app: FastAPI):
     # Without its database the server must not start.
     db = _get_db()
+    if problem := reviewing_problem():
+        logger.warning(f"Nobody can judge possible slicks on this server. {problem}")
     logger.info("Logic API ready.")
     yield
     db.close()
@@ -77,6 +81,8 @@ async def lifespan(app: FastAPI):
 
 # The worker reports every minute, and after each download.
 WORKER_SILENT_AFTER = timedelta(minutes=15)
+# Other finds this close, from the same pass, may be pieces of the same slick.
+NEARBY_KM = 50.0
 
 
 def _utc(moment: Optional[datetime]) -> Optional[datetime]:
@@ -144,7 +150,7 @@ def _worker_is_alive(last_loop_at: Optional[datetime]) -> bool:
     return last_loop_at is not None and datetime.now(timezone.utc) - last_loop_at < WORKER_SILENT_AFTER
 
 
-API_VERSION = "3.2.0"
+API_VERSION = "3.3.0"
 
 # Initialize core FastAPI server app
 app = FastAPI(
@@ -177,6 +183,22 @@ class SegmentRequest(BaseModel):
     longitude: float = Field(default=50.45, ge=-180.0, le=180.0, description="WGS84 longitude of observation.")
 
 
+class ReviewRequest(BaseModel):
+    """What a person says about one find."""
+
+    model_config = ConfigDict(
+        extra="forbid",  # a misspelled name must not be passed over in silence
+        json_schema_extra={"examples": [{"answer": "unsure", "note": "What you saw"}]})
+
+    answer: Literal["oil", "not_oil", "unsure"] = Field(
+        description="Your judgement. It counts until somebody gives a new one.")
+    note: Optional[str] = Field(default=None, description="What you saw, up to 1,000 characters. Only reviewers can read it.")
+    incident_id: Optional[str] = Field(
+        default=None, description="Only with \"oil\": the incident that this find is another piece of. Without it the find "
+                                  "goes back to the incident it was in last, or gets a new one. To take it out into one "
+                                  "of its own, write SLICK-<day of the image>-<patch_id>, such as SLICK-20261228-17.")
+
+
 class RefreshRequest(BaseModel):
     """Optional body for the admin refresh trigger."""
 
@@ -202,6 +224,7 @@ def check_health() -> Dict[str, Any]:
         },
         "database_counts": db.stats(),
         "images": _images_summary(worker),
+        "reviewing": {"status": "not_set_up" if reviewing_problem() else "ready", **db.waiting_for_review()},
         "background_scheduler": {
             "status": "active" if _worker_is_alive(worker["last_loop_at"]) else "stopped",
             "interval_seconds": int(REFRESH_EVERY.total_seconds()),
@@ -262,7 +285,75 @@ def get_image(image_id: str) -> Dict[str, Any]:
 
 
 # ===========================================================================
-# Current pollution incidents (list / detail / filters)
+# Finds: possible slicks that people judge
+# ===========================================================================
+PatchId = Annotated[int, InPath(ge=1, le=2**63 - 1, description="The `patch_id` of a possible slick.")]
+
+
+def _no_such_find(patch_id: int) -> HTTPException:
+    return HTTPException(status_code=404, detail=no_such_find(patch_id))
+
+
+@app.get("/api/v1/candidates", summary="Possible slicks that wait for a person, newest image first")
+def list_candidates(
+    state: Literal["waiting", "oil", "not_oil", "unsure", "all"] = Query(
+        default="waiting", description="The latest answer, or waiting without one."),
+    start: Optional[datetime] = Query(default=None, alias="from", description="Taken at this time or later."),
+    end: Optional[datetime] = Query(default=None, alias="to", description="Taken before this time."),
+    limit: int = Query(default=100, ge=1, le=1000),
+) -> Dict[str, Any]:
+    rows = _get_db().candidates(state, _utc(start), _utc(end), limit)
+    return {"status": "success", "data_type": "candidates", "count": len(rows), "candidates": rows}
+
+
+@app.get("/api/v1/candidates/{patch_id}", summary="One possible slick, and others beside it from the same pass")
+def get_candidate(patch_id: PatchId) -> Dict[str, Any]:
+    db = _get_db()
+    find = db.candidate(patch_id)
+    if find is None:
+        raise _no_such_find(patch_id)
+    nearby = []
+    for other in db.candidates_of_pass(find["captured_at"]):
+        distance = haversine_km(find["centre_lat"], find["centre_lon"], other["centre_lat"], other["centre_lon"])
+        if other["patch_id"] != patch_id and distance <= NEARBY_KM:
+            nearby.append({**other, "distance_km": round(distance, 1)})
+    return {"status": "success", "candidate": find, "nearby": sorted(nearby, key=lambda other: other["distance_km"])}
+
+
+@app.get("/api/v1/candidates/{patch_id}/image", summary="The radar image around a possible slick, without and with its outline",
+         response_class=Response, responses={200: {"content": {"image/png": {}}}})
+def get_candidate_image(patch_id: PatchId) -> Response:
+    png = _get_db().picture_of(patch_id)
+    if png is None:
+        raise _no_such_find(patch_id)
+    # The number of a find is never used again, so its picture never changes.
+    return Response(png, media_type="image/png", headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+@app.post("/api/v1/candidates/{patch_id}/review", summary="Answer whether a possible slick is oil (reviewers)")
+def answer_candidate(patch_id: PatchId, body: ReviewRequest, reviewer: str = Depends(require_reviewer)) -> Dict[str, Any]:
+    """Stores your answer. "oil" makes an incident at once, and a new answer corrects an old one."""
+    try:
+        result = review(_get_db(), patch_id, reviewer, body.answer, body.note, body.incident_id, datetime.now(timezone.utc))
+    except ReviewError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    logger.info(f"{reviewer} answered {body.answer} for find {patch_id}.")
+    return {"status": "success", **result}
+
+
+@app.get("/api/v1/candidates/{patch_id}/reviews", summary="Every answer about a possible slick, latest first (reviewers)",
+         dependencies=[Depends(require_reviewer)])
+def list_reviews(patch_id: PatchId) -> Dict[str, Any]:
+    db = _get_db()
+    if db.candidate(patch_id) is None:
+        raise _no_such_find(patch_id)
+    rows = db.reviews_of(patch_id)
+    return {"status": "success", "count": len(rows),
+            "reviews": [{key: value for key, value in row.items() if key != "patch_id"} for row in rows]}
+
+
+# ===========================================================================
+# Confirmed pollution incidents (list / detail / filters)
 # ===========================================================================
 @app.get("/api/v1/incidents", summary="Current Pollution Incidents (Index Data, filterable)")
 def list_incidents(
@@ -272,9 +363,13 @@ def list_incidents(
     max_priority: Optional[float] = Query(default=None, alias="max_priority"),
     limit: int = Query(default=100, ge=1, le=1000),
 ) -> Dict[str, Any]:
-    """Returns the ranked pollution incident table (Index Data) with optional filters."""
+    """Returns the ranked pollution incident table (Index Data) with optional filters.
+
+    Withdrawn incidents are listed only with `status=withdrawn`. An incident without a priority counts as 0
+    in the filters for it.
+    """
     db = _get_db()
-    incidents = db.all_incidents()
+    incidents = db.all_incidents(withdrawn=(status_filter or "").lower() == "withdrawn")
     if status_filter:
         incidents = [i for i in incidents if (i.get("status") or "").lower() == status_filter.lower()]
     if pollution_type:
@@ -301,7 +396,7 @@ def get_incident_detail(incident_id: str) -> Dict[str, Any]:
         return {
             "status": "success",
             "data_type": "incident_index_table",
-            "total_active_incidents": len(incidents),
+            "total_active_incidents": sum(incident["status"] == "active" for incident in incidents),
             "incidents": incidents,
         }
     incident = db.incident_by_id(incident_id)
@@ -310,6 +405,8 @@ def get_incident_detail(incident_id: str) -> Dict[str, Any]:
     return {
         "status": "success",
         "incident": incident,
+        "pieces": [{key: value for key, value in piece.items() if key not in ("review_id", "reviewer", "reviewed_at")}
+                   for piece in db.patches_of_incident(incident_id)],
         "forecasts": db.forecasts_for(incident_id),
         "risk_scores": db.risk_scores(incident_id),
         "energy_impact": [],  # not measured yet

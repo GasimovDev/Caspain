@@ -45,5 +45,33 @@ def test_frontend_guide_describes_an_image(client, db):
     for field in [*body, *body["image"], *body["image"]["check"], *body["image"]["check"]["left_out"],
                   *body["possible_slicks"][0], *stats]:
         assert f'"{field}"' in text, field
-    assert client.get("/api/v1/health").json()["api_version"] == "3.2.0"
-    assert '"api_version": "3.2.0"' in text and "What changed in 3.2.0" in text
+    assert client.get("/api/v1/health").json()["api_version"] == "3.3.0"
+    assert '"api_version": "3.3.0"' in text and "What changed in 3.3.0" in text
+
+def test_frontend_guide_describes_finds_and_incidents(client, db, monkeypatch):
+    from test_candidates_api import ANNA, PASS, say, with_slicks
+    monkeypatch.setenv("REVIEWER_KEYS", f"anna:{ANNA}")
+    first, _ = with_slicks(db, "A", PASS, (42.0, 51.0, 28.0, 90), (42.1, 51.0, 3.0, 50))
+    answer = say(client, first, "oil").json()
+    find = client.get(f"/api/v1/candidates/{first}").json()
+    detail = client.get(f"/api/v1/incidents/{answer['incident']['incident_id']}").json()
+    history = client.get(f"/api/v1/candidates/{first}/reviews", headers={"X-API-Key": ANNA}).json()
+    text = (REPO / "frontend_integ.md").read_text(encoding="utf-8")
+    fields = [*answer, *answer["incident"], *find, *find["candidate"], *find["nearby"][0], *detail, *history["reviews"][0],
+              *client.get("/api/v1/health").json()["reviewing"]]
+    assert [field for field in fields if f'"{field}"' not in text] == []
+    paths = [path for path in client.get("/openapi.json").json()["paths"] if "candidates" in path]
+    assert len(paths) == 5 and [path for path in paths if path not in text] == []
+
+def test_example_keys_of_the_hosting_guide_do_not_open_reviewing(monkeypatch):
+    from api.auth import reviewing_problem
+    guide = (REPO / "docs" / "deploy-railway.md").read_text(encoding="utf-8")
+    (example,) = [line.strip() for line in guide.splitlines() if line.strip().startswith("reviewer-1:")]
+    monkeypatch.setenv("REVIEWER_KEYS", example)          # pasted as it is printed in the public repo
+    assert reviewing_problem() is not None
+
+def test_reviewers_are_told_how_to_undo_a_join(client):
+    schema = client.get("/openapi.json").json()["components"]["schemas"]["ReviewRequest"]["properties"]
+    guide = (REPO / "docs" / "deploy-railway.md").read_text(encoding="utf-8")
+    assert "SLICK-<day of the image>-<patch_id>" in schema["incident_id"]["description"]
+    assert "SLICK-<day of the image>-<patch_id>" in guide

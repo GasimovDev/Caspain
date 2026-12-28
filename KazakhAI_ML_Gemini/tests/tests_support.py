@@ -5,6 +5,8 @@ from src.images.catalogue import CatalogueImage
 from src.images.files import SavedFile
 from src.images.radar import FetchResult
 
+PNG = b"\x89PNG\r\n\x1a\n and the rest of a picture"
+
 def store_image(db, name, captured, now=datetime(2026, 12, 28, 12, tzinfo=timezone.utc)):
     """An image that was found and downloaded. Its check is waiting."""
     db.add_images([CatalogueImage(

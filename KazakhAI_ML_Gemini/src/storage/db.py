@@ -12,7 +12,7 @@ import os
 import threading
 from contextlib import contextmanager
 from dataclasses import asdict, fields
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -35,6 +35,7 @@ CONNECT_TIMEOUT_SECONDS = 5
 # Names for the locks that let only one service at a time do a piece of work.
 LOCK_MIGRATE = 1
 LOCK_REFRESH = 2
+LOCK_REVIEW = 3   # answers, and the results of checks that replace patches
 
 # Waiting times after the first, second, third and fourth failed download of an image.
 # Together they cover a day without Copernicus. After the fifth failure it is given up.
@@ -46,6 +47,11 @@ RETRY_CHECK_AFTER = (timedelta(minutes=10), timedelta(hours=1))
 # A check without weather data uses up no attempt. It waits, but not forever.
 POSTPONE_CHECK = timedelta(hours=1)
 LONGEST_POSTPONED = timedelta(hours=48)
+
+# The drift forecast ends after this time. Later only a new image can tell where the oil is.
+INCIDENT_ACTIVE = timedelta(hours=72)
+# A satellite takes the images of one pass within this time.
+SAME_PASS = timedelta(minutes=10)
 
 Period = Tuple[datetime, datetime]  # from, up to but not including
 
@@ -153,8 +159,8 @@ class Database:
         return applied
 
     # ------------------------------------------------------------------ write
-    def _save(self, table: str, columns: Sequence[str], row: Dict[str, Any], key: Sequence[str] = ()) -> None:
-        """Inserts one row. With `key`, a row that already has that key is updated.
+    def _save(self, table: str, columns: Sequence[str], row: Dict[str, Any], key: Sequence[str] = ()) -> Dict[str, Any]:
+        """Inserts one row and returns it. With `key`, a row that already has that key is updated.
 
         Table and column names come from this file, never from a request.
         """
@@ -163,7 +169,7 @@ class Database:
         if key:
             updates = ", ".join(f"{c} = excluded.{c}" for c in columns if c not in key)
             query += f" ON CONFLICT ({', '.join(key)}) DO UPDATE SET {updates}"
-        self._run(query, [row.get(c) for c in columns])
+        return self._one(f"{query} RETURNING *", [row.get(c) for c in columns])
 
     def upsert_incident(self, incident: Dict[str, Any]) -> None:
         self._save("incidents", (
@@ -172,7 +178,11 @@ class Database:
             "detection_confidence", "priority_score", "urgency_classification",
             "coastline_distance_m", "population_density_sqkm", "in_protected_ecosystem_zone",
             "economic_impact_estimate_usd", "forecast_spread_rate_km2_day", "status", "detected_at",
+            "image_id", "confirmed_by", "confirmed_at",
         ), incident, key=("incident_id",))
+
+    def withdraw_incident(self, incident_id: str) -> None:
+        self._run("UPDATE incidents SET status = 'withdrawn' WHERE incident_id = %s", (incident_id,))
 
     def insert_forecast(self, frame: Dict[str, Any]) -> None:
         self._save("forecasts", (
@@ -285,6 +295,11 @@ class Database:
         # A worker of an older version may have stored an image after the tables were changed.
         self._run("INSERT INTO image_checks (image_id) SELECT image_id FROM images WHERE status = 'stored' "
                   "ON CONFLICT DO NOTHING")
+        # The same for patches without a picture. Nobody can judge them until their image is checked again.
+        self._run("UPDATE image_checks c SET state = 'waiting', attempts = 0 WHERE state = 'done' AND EXISTS "
+                  "(SELECT 1 FROM patches p WHERE p.image_id = c.image_id "
+                  "AND NOT EXISTS (SELECT 1 FROM patch_pictures WHERE patch_id = p.patch_id) "
+                  "AND NOT EXISTS (SELECT 1 FROM reviews WHERE patch_id = p.patch_id))")
 
     def retry_failed(self, start: datetime, end: datetime) -> None:
         """Gives downloads and checks of a period that were given up a new set of attempts."""
@@ -322,9 +337,9 @@ class Database:
             "RETURNING images.*, mine.attempts AS check_attempts", [now, *params])
 
     def check_done(self, image: Dict[str, Any], found: CheckResult, now: datetime) -> None:
-        """Keeps a result with its patches, in place of those of an earlier check."""
+        """Keeps a result with its patches, in place of those of an earlier check that nobody judged."""
         name = image["image_id"]
-        with self.transaction() as conn:
+        with self.transaction(lock=LOCK_REVIEW) as conn:
             noted = conn.execute(
                 "UPDATE image_checks SET state = 'done', checked_at = %s, last_error = NULL, next_try_at = NULL, "
                 "postponed_since = NULL, result = %s, checkable_share = %s, left_out = %s, wind_low_ms = %s, "
@@ -333,10 +348,13 @@ class Database:
                  found.wind_high_ms, found.weather_source, found.detector, name, image["check_attempts"])).rowcount
             if not noted:
                 return
-            conn.execute("DELETE FROM patches WHERE image_id = %s", (name,))
+            conn.execute("DELETE FROM patches WHERE image_id = %s AND NOT EXISTS "
+                         "(SELECT 1 FROM reviews WHERE reviews.patch_id = patches.patch_id)", (name,))
             for patch in found.patches:
                 row = {**asdict(patch), "image_id": name, "outline": Jsonb(patch.outline)}
-                self._save("patches", list(row), row)
+                png = row.pop("picture")
+                number = self._save("patches", list(row), row)["patch_id"]
+                self._save("patch_pictures", ("patch_id", "png"), {"patch_id": number, "png": png})
 
     def check_failed(self, image: Dict[str, Any], reason: str, now: datetime) -> bool:
         """Plans the next attempt, or gives the check up after the last one. True if it was given up."""
@@ -369,7 +387,66 @@ class Database:
         return {row["state"]: row["count"] for row in rows}
 
     def patches_of(self, image_id: str) -> List[Dict[str, Any]]:
-        return self._all("SELECT * FROM patches WHERE image_id = %s ORDER BY score DESC, patch_id", (image_id,))
+        return self._all(f"SELECT p.*, {self._STATE} FROM {self._JUDGED} "
+                         "WHERE p.image_id = %s ORDER BY p.score DESC, p.patch_id", (image_id,))
+
+    # ------------------------------------------------- the patches that people judge
+    # Every patch with its latest answer.
+    _JUDGED = ("patches p JOIN images i USING (image_id) LEFT JOIN LATERAL (SELECT * FROM reviews "
+               "WHERE patch_id = p.patch_id ORDER BY review_id DESC LIMIT 1) r ON TRUE")
+    _STATE = "coalesce(r.answer, 'waiting') AS state, r.incident_id"
+    # Without a picture nobody can judge a patch, so it is not offered.
+    _CANDIDATE = "EXISTS (SELECT 1 FROM patch_pictures WHERE patch_id = p.patch_id)"
+    _FIND = ("p.patch_id, p.image_id, p.centre_lat, p.centre_lon, p.area_km2, p.length_km, p.contrast_db, p.wind_ms, "
+             f"p.score, i.captured_at, i.platform, {_STATE}")
+    _NEWEST = "ORDER BY i.captured_at DESC, p.score DESC, p.patch_id"
+
+    def candidates(self, state: str = "waiting", start: Optional[datetime] = None, end: Optional[datetime] = None,
+                   limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Patches in one state, or in "all" of them, without their outlines. The newest image comes first."""
+        conditions, params = [self._CANDIDATE], []
+        for condition, value in (("coalesce(r.answer, 'waiting') = %s", None if state == "all" else state),
+                                 ("i.captured_at >= %s", start), ("i.captured_at < %s", end)):
+            if value is not None:
+                conditions.append(condition)
+                params.append(value)
+        return self._all(f"SELECT {self._FIND} FROM {self._JUDGED} WHERE {' AND '.join(conditions)} "
+                         f"{self._NEWEST} LIMIT %s", [*params, limit])
+
+    def candidates_of_pass(self, captured_at: datetime) -> List[Dict[str, Any]]:
+        """The patches of all images that the satellite took on the same pass as the one of this time."""
+        return self._all(f"SELECT {self._FIND} FROM {self._JUDGED} WHERE {self._CANDIDATE} "
+                         f"AND i.captured_at BETWEEN %s AND %s {self._NEWEST}",
+                         (captured_at - SAME_PASS, captured_at + SAME_PASS))
+
+    def candidate(self, patch_id: int) -> Optional[Dict[str, Any]]:
+        return self._one(f"SELECT {self._FIND}, p.outline FROM {self._JUDGED} "
+                         f"WHERE {self._CANDIDATE} AND p.patch_id = %s", (patch_id,))
+
+    def patches_of_incident(self, incident_id: str) -> List[Dict[str, Any]]:
+        """The patches that belong to an incident by their latest answer. The largest comes first."""
+        return self._all(f"SELECT {self._FIND}, p.outline, r.review_id, r.reviewer, r.reviewed_at "
+                         f"FROM {self._JUDGED} WHERE r.incident_id = %s "
+                         "ORDER BY p.area_km2 DESC, p.patch_id", (incident_id,))
+
+    def picture_of(self, patch_id: int) -> Optional[bytes]:
+        row = self._one("SELECT png FROM patch_pictures WHERE patch_id = %s", (patch_id,))
+        return row and row["png"]
+
+    def add_review(self, patch_id: int, reviewer: str, answer: str, note: Optional[str], incident_id: Optional[str],
+                   now: datetime) -> None:
+        self._run("INSERT INTO reviews (patch_id, reviewer, answer, note, incident_id, reviewed_at) "
+                  "VALUES (%s, %s, %s, %s, %s, %s)", (patch_id, reviewer, answer, note, incident_id, now))
+
+    def reviews_of(self, patch_id: int) -> List[Dict[str, Any]]:
+        """All answers about a patch, the latest first."""
+        return self._all("SELECT * FROM reviews WHERE patch_id = %s ORDER BY review_id DESC", (patch_id,))
+
+    def waiting_for_review(self) -> Dict[str, Any]:
+        """How many patches wait for an answer, and when the one that waits longest was found."""
+        return self._one("SELECT count(*) AS waiting, min(c.checked_at) AS oldest_waiting_at "
+                         f"FROM {self._JUDGED} JOIN image_checks c USING (image_id) "
+                         f"WHERE {self._CANDIDATE} AND r.answer IS NULL")
 
     # ------------------------------------------------------------- the worker itself
     def worker_status(self) -> Dict[str, Any]:
@@ -385,12 +462,23 @@ class Database:
         self._run("UPDATE worker_status SET last_error = %s, last_error_at = %s", (problem, now))
 
     # ------------------------------------------------------------------- read
-    def all_incidents(self) -> List[Dict[str, Any]]:
-        return self._all("SELECT * FROM incidents ORDER BY priority_score DESC NULLS LAST, "
-                         "detected_at DESC NULLS LAST")
+    @staticmethod
+    def _with_age(incident: Dict[str, Any]) -> Dict[str, Any]:
+        """Answers "active" or "past" for an incident that is confirmed."""
+        if incident["status"] == "confirmed":
+            young = datetime.now(timezone.utc) - incident["detected_at"] <= INCIDENT_ACTIVE
+            incident["status"] = "active" if young else "past"
+        return incident
+
+    def all_incidents(self, withdrawn: bool = False) -> List[Dict[str, Any]]:
+        """The incidents that count, or only those that were withdrawn."""
+        rows = self._all("SELECT * FROM incidents WHERE (status = 'withdrawn') = %s "
+                         "ORDER BY priority_score DESC NULLS LAST, detected_at DESC, incident_id", (withdrawn,))
+        return [self._with_age(row) for row in rows]
 
     def incident_by_id(self, incident_id: str) -> Optional[Dict[str, Any]]:
-        return self._one("SELECT * FROM incidents WHERE incident_id = %s", (incident_id,))
+        row = self._one("SELECT * FROM incidents WHERE incident_id = %s", (incident_id,))
+        return row and self._with_age(row)
 
     def forecasts_for(self, incident_id: str) -> List[Dict[str, Any]]:
         return self._all("SELECT * FROM forecasts WHERE incident_id = %s "
@@ -446,9 +534,17 @@ class Database:
         return self._one("SELECT coalesce(sum(units_spent), 0) AS units FROM images "
                          "WHERE started_at >= date_trunc('month', %s::timestamptz)", (now,))["units"]
 
+    def _agreement(self) -> Dict[str, Any]:
+        """Patches that two or more people judged, and those where the latest answers of all of them agree."""
+        return self._one(
+            "SELECT count(*) AS answered_by_two, count(*) FILTER (WHERE answers = 1) AS two_agree FROM ("
+            "SELECT count(DISTINCT answer) AS answers FROM (SELECT DISTINCT ON (patch_id, reviewer) patch_id, answer "
+            "FROM reviews ORDER BY patch_id, reviewer, review_id DESC) latest "
+            "GROUP BY patch_id HAVING count(*) >= 2) judged")
+
     def stats(self) -> Dict[str, Any]:
         counts = self._one(
-            "SELECT (SELECT count(*) FROM incidents) AS incidents, "
+            "SELECT (SELECT count(*) FROM incidents WHERE status = 'confirmed') AS incidents, "
             "(SELECT count(*) FROM forecasts) AS forecast_frames, "
             "(SELECT count(*) FROM risk_scores) AS risk_scores, "
             "(SELECT count(*) FROM infrastructure) AS infrastructure_assets, "
@@ -459,10 +555,17 @@ class Database:
             "(SELECT count(*) FROM image_checks WHERE state = 'failed') AS checks_failed, "
             "(SELECT count(*) FROM patches JOIN image_checks USING (image_id) WHERE state = 'done') "
             "AS possible_slicks, "
-            "(SELECT coalesce(max(priority_score), 0) FROM incidents) AS max_priority_score")
-        by_type = self._all("SELECT pollution_type, count(*) AS count FROM incidents GROUP BY pollution_type")
+            "(SELECT coalesce(max(priority_score), 0) FROM incidents WHERE status = 'confirmed') AS max_priority_score")
+        by_type = self._all("SELECT pollution_type, count(*) AS count FROM incidents WHERE status = 'confirmed' "
+                            "GROUP BY pollution_type")
+        states = {"waiting": 0, "oil": 0, "not_oil": 0, "unsure": 0}
+        for row in self._all("SELECT coalesce(r.answer, 'waiting') AS state, count(*) AS count "
+                             f"FROM {self._JUDGED} WHERE {self._CANDIDATE} GROUP BY 1"):
+            states[row["state"]] = row["count"]
         return {
             **counts,
+            **{f"candidates_{state}": count for state, count in states.items()},
+            **self._agreement(),
             "incidents_by_type": {row["pollution_type"]: row["count"] for row in by_type},
             # Nothing measures these yet. The names stay for the frontend.
             "anomaly_masks": 0,

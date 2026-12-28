@@ -5,6 +5,30 @@ the shape of its answer.
 
 ---
 
+## What changed in 3.3.0
+
+People can now judge the possible slicks. A find that a person calls oil becomes an incident at once, so `/incidents`
+gets its first real entries. **Nothing was removed or renamed.**
+
+| Address | What is new |
+| :--- | :--- |
+| `/candidates`, `/candidates/{patch_id}`, `/candidates/{patch_id}/image` | New. The finds that wait for an answer, one find, and its picture, see 3.10 |
+| `POST /candidates/{patch_id}/review`, `GET /candidates/{patch_id}/reviews` | New, for reviewers with a key of their own |
+| `/incidents`, `/incidents/{incident_id}` | Confirmed slicks, with the new fields `image_id`, `confirmed_by` and `confirmed_at`. The single address also has `pieces`. `status` is `active`, `past` or `withdrawn` |
+| `/images/{image_id}` | Each possible slick also has `state` and `incident_id` |
+| `/stats` | New counts `candidates_...`, `answered_by_two` and `two_agree` |
+| `/health` | New part `reviewing` |
+
+What the frontend needs to do:
+
+1. Show an incident with many `null` fields. Only its place, size, time, image and reviewer are known. Toxicity,
+   priority, distance to the coast and the drift forecast come later, and are never guessed.
+2. Expect an incident to change or to become `withdrawn`, because a new answer corrects an old one. Load the list again
+   instead of keeping your own copy.
+3. If you build a screen for reviewers: let them type their key, and do not put a key into the code.
+
+---
+
 ## What changed in 3.2.0
 
 Every stored radar image is now searched for dark patches that could be oil. The API calls them **possible slicks**.
@@ -19,7 +43,7 @@ Nobody has confirmed them, so please never show one as oil. **Nothing was remove
 | `/health` | `active_models.slick_detection` is the name of the method, for example `"dark-patch-3"` |
 | `/stats` | New counts `images_checked`, `checks_waiting`, `checks_failed` and `possible_slicks` |
 
-`/incidents` stays empty until a person has confirmed a slick. That comes with the next step.
+`/incidents` stays empty until a person has confirmed a slick.
 
 ---
 
@@ -93,14 +117,19 @@ CORS is wide open by default (`allow_origins=["*"]`, credentials disabled). In p
 set `CORS_ORIGINS` to your frontend host(s) so the browser allows credentialed requests.
 
 ### Auth
-Reading is open. The `/admin/*` addresses need the header `X-API-Key` with the server's admin key.
+Reading is open, except for the reviewers' notes. Two kinds of keys go into the header `X-API-Key`:
+
+| Key | Opens |
+| :--- | :--- |
+| Admin key | `/admin/*` |
+| Reviewer key, one for each reviewer | `POST /candidates/{patch_id}/review` and `GET /candidates/{patch_id}/reviews` |
 
 | Answer | Meaning |
 | :--- | :--- |
 | `401` | The key is missing or wrong. |
-| `503` | No key has been set on this server, so the admin addresses are closed. |
+| `503` | No key has been set on this server, or the setting has a mistake, so these addresses are closed. |
 
-Never put the admin key in frontend code. Anyone who opens the page could read it.
+Never put a key in frontend code. Anyone who opens the page could read it. A reviewer types their own key.
 
 ---
 
@@ -131,7 +160,8 @@ Non-streaming REST endpoints return JSON with this shape:
 
 - Most list addresses also report `count` or `returned`.
 - **404** errors return `{"detail": "..."}`.
-- **422** errors mean a parameter is out of range.
+- **422** errors mean a parameter is out of range or a body is not right. `detail` is a list of `{"loc", "msg", ...}`
+  if a field has the wrong name or type, and a sentence if the rules of a review refuse it.
 - **500** admin errors return `{"detail": "..."}` with a message.
 
 ---
@@ -155,7 +185,7 @@ the frontend can render navigation / confirm a route exists before calling it.
 {
   "status": "success",
   "project": "khudaferin",
-  "api_version": "3.2.0",
+  "api_version": "3.3.0",
   "documentation": "/docs",
   "openapi_spec": "/openapi.json",
   "routes": [ {"method": "GET", "path": "/api/v1/health", "methods": ["GET"]}, ... ]
@@ -170,7 +200,7 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
 {
   "server_status": "ONLINE",
   "project": "khudaferin",
-  "api_version": "3.2.0",
+  "api_version": "3.3.0",
   "region_coverage": "Caspian Sea Basin (EPSG:4326)",
   "storage_backend": "PostgreSQL",
   "active_models": {
@@ -186,6 +216,11 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
     "last_search_at": "ISO",                          // null before the first search
     "last_error": {"message": "...", "at": "ISO"}     // latest problem, also after it is solved. null if none
   },
+  "reviewing": {
+    "status": "ready",                                // ready | not_set_up (then nobody can answer)
+    "waiting": 7,                                     // finds without an answer
+    "oldest_waiting_at": "ISO"                        // when the one that waits longest was found. null if none waits
+  },
   "background_scheduler": { "status": "active", "interval_seconds": 3600, "endpoint": "POST /api/v1/admin/refresh" }
 }
 ```
@@ -195,11 +230,12 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
 ### 3.2 Pollution incidents
 
 #### `GET /api/v1/incidents`
-**Purpose:** Ranked table of all incidents. Empty until slicks have been found and confirmed.
+**Purpose:** Table of the confirmed slicks, by priority and then the newest first. A possible slick is in it only
+after a person has called it oil.
 **Query params (all optional):**
-- `status` — exact match on incident status (e.g. `active`)
+- `status` — `active`, `past` or `withdrawn`. Withdrawn incidents are listed only when you ask for them.
 - `type` — exact match on `pollution_type` (e.g. `oil_hydrocarbon`, `river_sediment`)
-- `min_priority` / `max_priority` — numeric `priority_score` bounds
+- `min_priority` / `max_priority` — numeric `priority_score` bounds. An incident without a priority counts as 0 here
 - `limit` — default 100, max 1000
 
 **Response:**
@@ -213,16 +249,24 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
 ```
 
 #### 3.2.1 The `incident` object (used in many endpoints)
-The values below only show the format. They are not real measurements. Any field can be `null`.
+The values below only show the format. They are not real measurements. The fields under "not measured yet" are `null`
+for now.
 
 ```jsonc
 {
-  "incident_id": "EXAMPLE_ID",
-  "location_name": "Example location",
-  "coordinates_lat": 40.38,          // WGS84 latitude
-  "coordinates_lon": 50.05,          // WGS84 longitude
-  "pollution_type": "oil_hydrocarbon", // oil_hydrocarbon | river_sediment | coastal_plastic ...
-  "size_km2": 18.5,
+  "incident_id": "SLICK-20261228-17", // the day of the radar image and the number of the first find
+  "status": "active",                 // active | past | withdrawn, see below
+  "image_id": "S1A_IW_GRDH_1SDV_...", // the radar image of the largest piece
+  "detected_at": "2026-...",          // when that image was taken
+  "confirmed_by": "reviewer-1",       // the work name in the latest answer "oil"
+  "confirmed_at": "2026-...",
+  "location_name": "40.38 N, 50.05 E",
+  "coordinates_lat": 40.38,           // WGS84, the centre of the largest piece
+  "coordinates_lon": 50.05,
+  "pollution_type": "oil_hydrocarbon",
+  "size_km2": 18.5,                   // all pieces together
+
+  // not measured yet
   "toxicity_score": 1.0,             // 0..1
   "severity_index": null,            // nullable
   "detection_confidence": 0.96,      // 0..1
@@ -232,22 +276,28 @@ The values below only show the format. They are not real measurements. Any field
   "population_density_sqkm": 2800.0,
   "in_protected_ecosystem_zone": 0, // 0 | 1
   "economic_impact_estimate_usd": null,
-  "forecast_spread_rate_km2_day": 3.8,
-  "status": "active",                 // status_filter target
-  "detected_at": "2026-..."           // ISO timestamp
+  "forecast_spread_rate_km2_day": 3.8
 }
 ```
+
+| `status` | Meaning |
+| :--- | :--- |
+| `active` | The radar image is at most 72 hours old |
+| `past` | The image is older. This does not mean that the oil is gone: only a new image can tell |
+| `withdrawn` | The reviewers took it back. Nothing about it counts any more, and it keeps the values it had last |
+
 **Frontend use:** incident map markers, ranked leaderboard, detail drill-down.
 
 #### `GET /api/v1/incidents/{incident_id}`
-**Purpose:** Full incident detail with its forecast frames, oil&gas risk scores, and energy
-impact rows all in one call (single round-trip for a detail page).
+**Purpose:** Full incident detail with its pieces, forecast frames, oil&gas risk scores, and energy
+impact rows all in one call (single round-trip for a detail page). It also answers for a withdrawn incident.
 **Special value:** `{incident_id}` may be `index` → returns the raw ranked index table.
 
 ```jsonc
 {
   "status": "success",
   "incident": { /* Incident object */ },
+  "pieces":      [ /* finds with their "outline", as in 3.10, the largest first. Empty if withdrawn */ ],
   "forecasts":   [ /* fields as in /timeline, see 3.5 */ ],
   "risk_scores": [ /* RiskScore, see 3.4.1 */ ],
   "energy_impact":[]        // not available yet
@@ -332,7 +382,10 @@ positions are approximate and not yet checked against an official source.
     "energy_impacts":0,"infrastructure_assets":21,"heatmap_cells":0,
     "radar_images":0,
     "images_checked":0,"checks_waiting":0,"checks_failed":0,  // the search for possible slicks
-    "possible_slicks":0,                                      // dark patches in all checked images, not confirmed
+    "possible_slicks":0,                                      // dark patches in all checked images
+    "candidates_waiting":0,                                   // those that nobody has judged yet
+    "candidates_oil":0,"candidates_not_oil":0,"candidates_unsure":0,  // by the latest answer
+    "answered_by_two":0,"two_agree":0,                        // judged by two people or more, and how often they agree
     "weather_records":6,"max_priority_score":0,
     "incidents_by_type": {},
     "total_maintenance_savings_usd":null,
@@ -475,7 +528,7 @@ How to show the result:
 
 | `result` | Meaning | Text for the user |
 | :--- | :--- | :--- |
-| `possible_slicks` | At least one dark patch that could be oil | "Possible slicks, not confirmed" |
+| `possible_slicks` | At least one dark patch that could be oil | "Possible slicks, not confirmed". Once each has a `state` other than `waiting`, show those instead |
 | `nothing_found` | No dark patch, and at least half of the sea could be judged | "Nothing found", together with `checkable_share` |
 | `not_reliable` | No dark patch, but more than half of the sea could not be judged | "Could not be judged", with the largest part of `left_out` |
 | `failed` | The search failed three times, or the weather was missing for two days | "Not checked", with `reason` |
@@ -498,9 +551,109 @@ does not mean that the sea is clean.
       "length_km": 26.0,                       // corner to corner of the box around it
       "contrast_db": 3.5,                      // how much darker than the sea around it
       "wind_ms": 4.5,                          // wind there at that hour
-      "score": 89                              // 0..100, for sorting. It is not a chance of being oil
+      "score": 89,                             // 0..100, for sorting. It is not a chance of being oil
+      "state": "waiting",                      // waiting | oil | not_oil | unsure, the latest answer of a person
+      "incident_id": null                      // set when the state is "oil"
     }
   ]
+}
+```
+
+---
+
+### 3.10 Finds that people judge
+
+A find is a possible slick of 3.9 with its picture. `patch_id` is its number, in both places. Until a person has
+answered, please do not call it oil. After that, "confirmed" means that a person judged the radar image. Nobody has
+taken a sample of the water, so please write "Confirmed on radar" and not "Proven".
+
+A screen for reviewers needs these calls, in this order:
+
+1. The reviewer types their key. Keep it only in the memory of the page, never in your code or in an address.
+2. `GET /candidates` for the list. `GET /candidates?state=unsure` is a second list, for the other reviewer.
+3. `GET /candidates/{patch_id}` and its `/image` for the find that is open. If something in `nearby` has the `state`
+   `oil`, ask whether this find is another piece of that slick, and send its `incident_id`.
+4. `POST /candidates/{patch_id}/review` for the answer.
+5. `GET /candidates/{patch_id}/reviews` shows what was answered before, with the notes.
+
+Until there is such a screen, reviewers use `<base>/docs`, see step 8 of [`docs/deploy-railway.md`](docs/deploy-railway.md).
+
+#### `GET /api/v1/candidates`
+**Purpose:** the finds that wait for an answer. The newest image comes first, and in it the highest score.
+
+**Query params (all optional):**
+- `state`: `waiting` (default), `oil`, `not_oil`, `unsure` or `all`
+- `from`, `to`: limits for `captured_at`, as in `/images`
+- `limit`: default 100, max 1000
+
+```jsonc
+{
+  "status": "success",
+  "data_type": "candidates",
+  "count": 1,
+  "candidates": [
+    {
+      "patch_id": 17,
+      "image_id": "S1A_IW_GRDH_1SDV_20250816T024319_...",
+      "captured_at": "2025-08-16T02:43:19Z",   // when the satellite took the image
+      "platform": "sentinel-1a",
+      "centre_lat": 41.81, "centre_lon": 51.08,
+      "area_km2": 27.8, "length_km": 26.0, "contrast_db": 3.5, "wind_ms": 4.5, "score": 89,   // as in 3.9
+      "state": "waiting",                      // waiting | oil | not_oil | unsure, the latest answer
+      "incident_id": null                      // set when the state is "oil"
+    }
+  ]
+}
+```
+
+#### `GET /api/v1/candidates/{patch_id}`
+**Purpose:** one find with its `outline`, and others that may be pieces of the same slick.
+```jsonc
+{
+  "status": "success",
+  "candidate": { /* as in the list */ "outline": { "type": "MultiPolygon", "coordinates": [ ... ] } },
+  "nearby": [ { /* as in the list */ "distance_km": 21.4 } ]   // same pass of the satellite, within 50 km, nearest first
+}
+```
+
+#### `GET /api/v1/candidates/{patch_id}/image`
+**Purpose:** a PNG with the radar image around the find on the left, and the same with its outline in red on the right.
+Other finds are blue, places without data are dark grey, and the yellow bar is 10 km long. Use it directly in an
+`<img>`. It never changes, so the browser may keep it.
+
+#### `POST /api/v1/candidates/{patch_id}/review` (reviewer key)
+**Purpose:** a person's answer. The latest one counts, whoever gives it, and every answer is kept.
+**Body:**
+```jsonc
+{
+  "answer": "oil",                       // oil | not_oil | unsure
+  "note": "Starts at a platform",        // optional, up to 1,000 characters. Only reviewers can read it
+  "incident_id": "SLICK-20250816-16"     // optional, only with "oil": this find is another piece of that incident
+}
+```
+- `oil` makes an incident, or adds the find to the one in `incident_id`. If the find was in an incident before, it goes
+  back to that one. To take it out into one of its own, name `SLICK-<day of the image>-<patch_id>`, such as `SLICK-20250816-17`.
+- `not_oil` and `unsure` take the find out of its incident. An incident without any piece becomes `withdrawn`.
+
+The answer shows the find, and the incident it belongs to now:
+```jsonc
+{ "status": "success", "candidate": { ... }, "incident": { ... } }    // incident is null if it belongs to none
+```
+
+| Code | Meaning |
+| :--- | :--- |
+| `404` | There is no such find or incident. A find without an answer is replaced when its image is looked through again: load the list again |
+| `409` | The incident is from another pass. Only pieces that the satellite saw within 10 minutes can be joined |
+| `422` | The body is not right: a wrong or misspelled field, a note that is too long, or `incident_id` without `oil` |
+
+#### `GET /api/v1/candidates/{patch_id}/reviews` (reviewer key)
+**Purpose:** every answer about a find, the latest first.
+```jsonc
+{
+  "status": "success",
+  "count": 1,
+  "reviews": [ { "review_id": 5, "reviewer": "reviewer-1", "answer": "oil", "note": "Starts at a platform",
+                 "incident_id": "SLICK-20250816-16", "reviewed_at": "ISO" } ]
 }
 ```
 
@@ -512,16 +665,18 @@ does not mean that the sea is clean.
    - Use a typed fetch layer; map every response shape above into TS/JS interfaces to avoid
      stringly drift. This doc's JSON samples are copy-paste-able type seeds.
 2. **Map layers recommended:**
-   - Incident markers ← `/api/v1/incidents` (and `/incidents/{id}` for popups)
+   - Incident markers ← `/api/v1/incidents`. Their outlines ← `pieces[].outline` in `/incidents/{id}`
    - Asset icons ← `/api/v1/assets`
-   - Possible slicks ← `possible_slicks[].outline` in `/images/{image_id}`. Draw them unlike confirmed incidents.
+   - Possible slicks ← `possible_slicks[].outline` in `/images/{image_id}`. Draw them unlike confirmed incidents, and
+     leave out those with the `state` `not_oil`.
    - "Last satellite image" badge ← `images.last_stored.captured_at` in `/health`
    - Drift animation, regional heat overlay and weekly anomalies: hide them or show the `reason` for now
 3. **Live-ish dashboards:**
    - Sea level / trends ← `/trends`, `/trends/sea-level`: show the `reason` for now
    - Timeline ← `/timeline` (interval scrubber `start_day`/`end_day`)
 4. **Polling plan (no websocket):** the backend has no push API.
-   - Poll `/health` or `/stats` every 30 to 60 s. The data itself changes about once an hour.
+   - Poll `/health` or `/stats` every 30 to 60 s. Images and weather change about once an hour,
+     incidents as soon as a reviewer answers.
    - A "Refresh data" button should only fetch the lists again. It must not call `/admin/refresh`.
 5. **Error handling:** handle `404` with `{"detail"}`, `"not_available"` with `reason`, and empty lists.
    An empty incident list means that no confirmed slick is stored. It does not mean the sea is clean.
@@ -550,14 +705,19 @@ GET  /
 GET  /api/v1
 GET  /api/v1/health
 GET  /api/v1/incidents                       (+ ?status=&type=&min/max_priority=&limit=)
-GET  /api/v1/incidents/{id}                  404 while there are no incidents
-GET  /api/v1/incidents/{id}/forecast         404 while there are no incidents
-GET  /api/v1/incidents/{id}/risk             404 while there are no incidents
+GET  /api/v1/incidents/{id}                  404 for an unknown incident
+GET  /api/v1/incidents/{id}/forecast         404 until there is a forecast
+GET  /api/v1/incidents/{id}/risk             404 until there is a forecast
 GET  /api/v1/energy-impact
 GET  /api/v1/oil-gas/risk?country=&category=&limit=
 GET  /api/v1/stats
 GET  /api/v1/images?status=&result=&from=&to=&limit=
 GET  /api/v1/images/{image_id}               404 for an unknown image
+GET  /api/v1/candidates?state=&from=&to=&limit=
+GET  /api/v1/candidates/{patch_id}           404 for an unknown find
+GET  /api/v1/candidates/{patch_id}/image     404 for an unknown find
+GET  /api/v1/candidates/{patch_id}/reviews   401 without a reviewer key, 503 if none is set
+POST /api/v1/candidates/{patch_id}/review    401 without a reviewer key, 503 if none is set
 GET  /api/v1/trends/sea-level
 GET  /api/v1/trends
 GET  /api/v1/anomalies?week=
