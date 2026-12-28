@@ -194,20 +194,3 @@ class CaspianLagrangianDriftEngine:
             
         logger.info(f"Successfully exported interactive web trajectory animation to: {output_file}")
         return str(output_file), trajectory_frames
-
-if __name__ == "__main__":
-    print("=== EXECUTING STEP 16: 30-DAY LAGRANGIAN DRIFT FORECAST SUITE ===")
-    np.random.seed(42)
-    engine = CaspianLagrangianDriftEngine(num_particles=500, time_step_hours=3.0, total_days=30)
-    
-    # Simulate a 250-ton offshore petroleum leak near Baku oil field sector [40.35 N, 50.45 E]
-    file_path, frames = engine.simulate(release_lat=40.35, release_lon=50.45, slick_radius_km=3.0)
-    
-    print("\n--- [30-Day Simulation Milestone Timelines] ---")
-    for idx in [0, 2, 7, 15, -1]:
-        if idx < len(frames):
-            frame = frames[idx]
-            print(f"  Day {frame.get('day', 0):02.1f} | Active Floating Droplets: {frame.get('active_particles', 'N/A')}/500 | Beached on Shoreline: {frame.get('beached_particles', 'N/A')} | Centroid: [{frame.get('centroid_lat'):.4f} N, {frame.get('centroid_lon'):.4f} E] | Dispersion Radius: {frame.get('dispersion_radius_km'):.2f} km")
-            
-    print(f"\n[VERIFIED CHECKPOINT] Interactive Web Animation Exported To: {file_path}")
-    print("[SUCCESS] STEP 16 COMPLETE: 30-Day Lagrangian Hydrodynamic Drift Suite is verified and operational!")
