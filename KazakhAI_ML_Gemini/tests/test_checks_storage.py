@@ -6,23 +6,17 @@ import pytest
 
 import src.storage.db as db_module
 from src.detection.check import CheckResult, PossibleSlick
-from src.images.catalogue import CatalogueImage
 from src.images.files import SavedFile
 from src.images.radar import FetchResult
 from src.storage.db import Database
+from tests_support import store_image
 
 NOW = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
 MINUTE, HOUR = timedelta(minutes=1), timedelta(hours=1)
 OUTLINE = {"type": "MultiPolygon", "coordinates": [[[[51.0, 42.0], [51.1, 42.0], [51.1, 42.1], [51.0, 42.0]]]]}
 
 def store(db, name, captured=NOW - 3 * HOUR):
-    """An image that was found and downloaded."""
-    db.add_images([CatalogueImage(
-        image_id=name, platform="sentinel-1a", captured_at=captured, capture_ended_at=captured + 25 * MINUTE / 60,
-        published_at=captured + HOUR, orbit_direction="descending", relative_orbit=79,
-        footprint={"type": "Polygon", "coordinates": []}, sea_area_km2=25369.9)])
-    db.image_stored(db.claim_image(NOW), SavedFile(f"radar/{name}.tif", "ab" * 32, 12_345_678),
-                    FetchResult(units_spent=60.0, valid_share=0.97), NOW)
+    store_image(db, name, captured, NOW)
 
 def slick(score=70, area_km2=4.5):
     return PossibleSlick(outline=OUTLINE, centre_lat=42.05, centre_lon=51.05, area_km2=area_km2, length_km=9.1,

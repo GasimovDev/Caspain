@@ -1,5 +1,6 @@
 """
-The worker: finds new radar images, downloads them, and keeps weather and risk fresh.
+The worker: finds new radar images, downloads them, looks for possible slicks in them, and
+keeps weather and risk fresh.
 
     python -m src.worker                                      runs until it is stopped
     python -m src.worker --from 2025-08-16 --to 2025-08-18    fetches a past period and ends
@@ -22,6 +23,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from src.detection.check import CheckError, check_image
+from src.detection.conditions import ConditionsError, WeatherNotReady
 from src.images import files
 from src.images.catalogue import CatalogueError, Found, find_images, search_window
 from src.images.radar import FetchResult, LoginError, RadarError, ServiceError, fetch_image
@@ -56,13 +59,15 @@ def refresh_everything(db: Database) -> None:
 
 class Worker:
     def __init__(self, db: Database, clock: Optional[Callable[[], datetime]] = None,
-                 find: Any = None, fetch: Any = None, check_files: Any = None, refresh: Any = None):
+                 find: Any = None, fetch: Any = None, check_files: Any = None, refresh: Any = None,
+                 check: Any = None):
         self._db = db
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._find = find or find_images
         self._fetch = fetch or fetch_image
         self._check_files = check_files or files.check
         self._refresh = refresh or refresh_everything
+        self._check = check or check_image
         self._next_search = self._next_refresh = self._paused_until = datetime.min.replace(tzinfo=timezone.utc)
         self.problem: Optional[str] = None  # the last one that was reported
         # Copernicus may refuse everything, or fail on one image. We know which when another
@@ -86,7 +91,7 @@ class Worker:
                 time.sleep(REST_SECONDS)
 
     def tick(self) -> bool:
-        """Does what is due, and at most one download. True if there may be more to do."""
+        """Does what is due, with at most one download and one check. True if there may be more to do."""
         now = self._clock()
         self._db.worker_alive(now)
         self._db.recover_stuck(now)
@@ -100,14 +105,18 @@ class Worker:
             except Exception as exc:
                 logger.exception("Refresh failed.")
                 self._report(f"The weather and risk refresh failed: {type(exc).__name__}")
-        return self._download_next()
+        downloaded = self._download_next()
+        return self._check_next() or downloaded
 
     def run_period(self, start: datetime, end: datetime) -> Dict[str, int]:
-        """Fetches the images taken in a period, also those given up before. Counts them by status."""
+        """Fetches and checks the images taken in a period, also those given up before. Counts the
+        downloads by status."""
         self._db.recover_stuck(self._clock())
         self._add(self._find(start, end))
         self._db.retry_failed(start, end)
         while self._download_next(period=(start, end)):
+            pass
+        while self._check_next(period=(start, end)):
             pass
         return self._db.count_images((start, end))
 
@@ -206,13 +215,52 @@ class Worker:
             self._report(f"{name} was given up: {reason}")
         return True
 
+    def _check_next(self, period: Optional[Tuple[datetime, datetime]] = None) -> bool:
+        """Looks for possible slicks in one stored image. False if there is none to look through."""
+        image = self._db.claim_check(self._clock(), period)
+        if image is None:
+            return False
+        name = image["image_id"]
+        try:
+            self._check_files()
+        except files.FileError as exc:  # not the image's fault
+            self._db.release_check(image)
+            self._report(str(exc))
+            return False
+        try:
+            found = self._check(image)
+        except Exception as exc:
+            self._not_checked(image, exc)
+            return True
+        except BaseException:  # stopped in the middle
+            self._db.release_check(image)
+            raise
+        self._db.check_done(image, found, self._clock())
+        logger.info(f"{name} checked: {found.result}, {len(found.patches)} patches, "
+                    f"{found.checkable_share:.0%} of the sea could be judged.")
+        return True
+
+    def _not_checked(self, image: Dict[str, Any], exc: Exception) -> None:
+        name, now = image["image_id"], self._clock()
+        if isinstance(exc, (CheckError, ConditionsError, files.FileError)):
+            reason = str(exc)
+            logger.warning(f"{name} not checked: {reason}")
+        else:
+            reason = f"Unexpected error: {type(exc).__name__}"
+            logger.error(name, exc_info=exc)
+        later = self._db.check_postponed if isinstance(exc, WeatherNotReady) else self._db.check_failed
+        if later(image, reason, now):
+            self._report(f"{name} could not be checked: {reason}")
+
     def _pause(self, problem: str) -> None:
         self._report(problem)
         self._paused_until = self._clock() + PAUSE
 
 
-def what_is_missing(counts: Dict[str, int], problem: Optional[str]) -> Optional[str]:
-    """What to tell the person who asked for a past period, or None if all of it is stored."""
+def what_is_missing(counts: Dict[str, int], problem: Optional[str],
+                    checks: Optional[Dict[str, int]] = None) -> Optional[str]:
+    """What to tell the person who asked for a past period, or None if all of it is stored and checked."""
+    checks = checks or {}
     if counts.get("waiting"):
         return (f"{problem or 'Some images could not be downloaded yet.'}\nThe images that are still waiting are "
                 "fetched by the running worker, or by the same command later.")
@@ -220,6 +268,12 @@ def what_is_missing(counts: Dict[str, int], problem: Optional[str]) -> Optional[
         return "The running worker is still fetching some of these images."
     if counts.get("failed"):
         return "Some images were given up. The reasons are in /api/v1/images?status=failed."
+    if checks.get("waiting"):
+        return "Some images could not be checked yet. The running worker or the same command does it later."
+    if checks.get("checking"):
+        return "The running worker is still checking some of these images."
+    if checks.get("failed"):
+        return "Some images could not be checked. The reasons are in /api/v1/images."
     return None
 
 
@@ -234,7 +288,7 @@ def _day(text: str) -> datetime:
 
 
 def main(arguments: Optional[List[str]] = None) -> None:
-    parser = argparse.ArgumentParser(prog="python -m src.worker", description="Finds and downloads radar images.")
+    parser = argparse.ArgumentParser(prog="python -m src.worker", description="Finds, downloads and checks radar images.")
     parser.add_argument("--from", dest="start", type=_day, metavar="YYYY-MM-DD",
                         help="fetch a past period once: its first day (UTC)")
     parser.add_argument("--to", dest="end", type=_day, metavar="YYYY-MM-DD",
@@ -255,8 +309,10 @@ def main(arguments: Optional[List[str]] = None) -> None:
         if options.start is None:
             worker.run()
         counts = worker.run_period(options.start, options.end)
-        print(", ".join(f"{count} {status}" for status, count in counts.items()) or "No images in this period.")
-        sys.exit(what_is_missing(counts, worker.problem))
+        checks = db.count_checks((options.start, options.end))
+        for title, numbers in (("Images", counts), ("Checks", checks)):
+            print(f"{title}: " + (", ".join(f"{count} {state}" for state, count in numbers.items()) or "none"))
+        sys.exit(what_is_missing(counts, worker.problem, checks))
     except CatalogueError as exc:
         sys.exit(str(exc))
     except Stopped:
