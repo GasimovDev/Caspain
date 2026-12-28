@@ -18,10 +18,10 @@ from rasterio.warp import transform, transform_geom
 
 from src.area.area import CRS, GRID_M, near_shore
 from src.detection.conditions import conditions_at
-from src.detection.detector import DETECTOR, STEP_M, Patch, find_patches
+from src.detection.detector import DETECTOR, STEP_M, Patch, brightness_of, find_patches
 from src.images import files
 
-LEAST_CHECKABLE = 0.5       # of the sea, to say that nothing was found
+LEAST_CHECKABLE = 0.5       # of the watched sea in the image's outline, to say that nothing was found
 GDAL_CACHE_MB = 32          # it would take 5% of the server's memory
 
 
@@ -44,8 +44,8 @@ class PossibleSlick:
 @dataclass(frozen=True)
 class CheckResult:
     result: str                 # possible_slicks, nothing_found or not_reliable
-    checkable_share: float
-    left_out: Dict[str, float]
+    checkable_share: float      # of the watched sea in the image's outline
+    left_out: Dict[str, float]  # the rest of it, by reason
     wind_low_ms: float
     wind_high_ms: float
     weather_source: str
@@ -61,16 +61,21 @@ def check_image(image: Dict[str, Any]) -> CheckResult:
     """
     conditions = conditions_at(image["captured_at"])
     vv, bounds, place = _read(image)
+    brightness, sea = brightness_of(vv)
+    del vv                          # 90 MB in the largest images
     wind_ms, ice_share = conditions.on_grid(bounds, STEP_M)
-    found = find_patches(vv, near_shore(bounds, STEP_M), wind_ms, ice_share, place)
+    found = find_patches(brightness, sea, near_shore(bounds, STEP_M), wind_ms, ice_share, place)
 
+    # The detector counts the sea that has data. Where data is missing, nobody can judge either.
+    with_data = image["valid_share"]
+    checkable = round(with_data * found.checkable_share, 3)
+    left_out = {reason: round(with_data * share, 3) for reason, share in found.left_out.items()}
     if found.patches:
         result = "possible_slicks"
     else:
-        result = "nothing_found" if found.checkable_share >= LEAST_CHECKABLE else "not_reliable"
+        result = "nothing_found" if checkable >= LEAST_CHECKABLE else "not_reliable"
     return CheckResult(
-        result=result, checkable_share=round(found.checkable_share, 3),
-        left_out={reason: round(share, 3) for reason, share in found.left_out.items()},
+        result=result, checkable_share=checkable, left_out={**left_out, "no_data": round(1 - with_data, 3)},
         wind_low_ms=round(found.wind_low_ms, 1), wind_high_ms=round(found.wind_high_ms, 1),
         weather_source=conditions.source, detector=DETECTOR, patches=[_on_the_map(patch) for patch in found.patches])
 

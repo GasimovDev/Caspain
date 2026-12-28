@@ -5,7 +5,7 @@ Oil smooths the small waves, so less radar comes back and the place looks dark. 
 ice and dry shore look dark too, so sea where nobody can judge is left out and counted. What
 remains is a possible slick. Only a person can say that it is oil.
 
-Everything here was tried on 20 real images first, see
+How the numbers below were chosen, and how often the patches are wrong on real images, is in
 docs/superpowers/plans/2026-12-28-step-3-first-detector.md.
 """
 
@@ -21,7 +21,7 @@ from scipy import ndimage
 
 from src.area.area import GRID_M
 
-DETECTOR = "dark-patch-2"      # change it with any number below, results keep this name
+DETECTOR = "dark-patch-3"      # change it with any number below, results keep this name
 
 STEP_M = 2 * GRID_M            # the image is halved to 80 m, which takes out much of the grain
 KM2 = (STEP_M / 1000) ** 2     # of one point
@@ -36,7 +36,7 @@ WIDEST_KM = 6.0
 ICE_SHARE = 0.15
 WIND_MS = (2.0, 12.0)
 CALM_DB = -26.0                # surroundings darker than this have no waves that oil could smooth
-NORMAL_SHARE = 0.80            # less normal sea than this around a point means calm water
+NORMAL_SHARE = 0.50            # less normal sea than this around a point means calm water. A slick of WIDEST_KM fills half
 AROUND = 90                    # points, 7 km
 DARK_AROUND = 0.10             # more dark sea than this around a patch means calm water
 LAND_DB = 3.0                  # dry land that the sea mask does not know is this much brighter than the sea
@@ -64,19 +64,16 @@ class Detection:
     wind_high_ms: float
 
 
-def find_patches(vv: np.ndarray, near_shore: np.ndarray, wind_ms: np.ndarray, ice_share: np.ndarray,
-                 transform: Affine) -> Detection:
+def find_patches(brightness: np.ndarray, sea: np.ndarray, near_shore: np.ndarray, wind_ms: np.ndarray,
+                 ice_share: np.ndarray, transform: Affine) -> Detection:
     """Looks through one image.
 
-    `vv` holds the stored levels on the 40 m grid: 0 is no data, 1 is the darkest. The other
-    three are on the grid of 80 m that starts at the same corner. An odd last row or column
-    is not looked at.
+    `brightness` and `sea` come from `brightness_of`. The other three are on the same grid of 80 m,
+    and `transform` is the place of the 40 m grid of the image, which starts at the same corner.
     """
-    power, sea = halve(vv)
     if not sea.any():
         return Detection([], 0.0, {reason: 0.0 for reason in ("shore", "ice", "wind", "calm_water")}, 0.0, 0.0)
-    darkness, surroundings, normal = _compare_with_surroundings(power, sea)
-    del power
+    darkness, surroundings, normal = _compare_with_surroundings(brightness, sea)
 
     calm = (surroundings < CALM_DB) | (normal < NORMAL_SHARE)
     del surroundings, normal
@@ -95,6 +92,18 @@ def find_patches(vv: np.ndarray, near_shore: np.ndarray, wind_ms: np.ndarray, ic
     return Detection(patches=sorted(patches, key=lambda patch: -patch.score),
                      checkable_share=float(rest.sum() / total), left_out=left_out,
                      wind_low_ms=float(wind_ms[sea].min()), wind_high_ms=float(wind_ms[sea].max()))
+
+
+def brightness_of(vv: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """The brightness in dB on the 80 m grid, with less grain, and where there is sea with data.
+
+    `vv` holds the stored levels on the 40 m grid: 0 is no data, 1 is the darkest. An odd last
+    row or column is not looked at.
+    """
+    power, sea = halve(vv)
+    some = 1e-6
+    brightness = _mean(power, SMOOTH) / np.maximum(_mean(sea.astype(np.float32), SMOOTH), some)
+    return np.where(sea, 10 * np.log10(np.maximum(brightness, some)), 0).astype(np.float32), sea
 
 
 def halve(vv: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -116,13 +125,11 @@ def _mean(values: np.ndarray, size: int) -> np.ndarray:
     return ndimage.uniform_filter(values, size, mode="constant")
 
 
-def _compare_with_surroundings(power: np.ndarray, sea: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _compare_with_surroundings(brightness: np.ndarray, sea: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """How many dB darker each point is than the sea around it, how bright that sea is, and
     which share of it is normal sea."""
     some = 1e-6
     is_sea = sea.astype(np.float32)
-    brightness = _mean(power, SMOOTH) / np.maximum(_mean(is_sea, SMOOTH), some)
-    brightness = np.where(sea, 10 * np.log10(np.maximum(brightness, some)), 0).astype(np.float32)
     normal = is_sea
     for _ in range(ROUNDS):
         surroundings = _mean(brightness * normal, NEIGHBOURHOOD) / np.maximum(_mean(normal, NEIGHBOURHOOD), some)
@@ -144,10 +151,12 @@ def _outline(darkness: np.ndarray, sea: np.ndarray, usable: np.ndarray, wind_ms:
     points, good, core = (np.bincount(numbers[where], minlength=count + 1)
                           for where in (dark, usable & dark, darkness > CORE_DB))
     area = points * KM2
-    possible = np.flatnonzero((area >= SMALLEST_KM2) & (core > 0) & (2 * good >= points))
+    possible = (area >= SMALLEST_KM2) & (core > 0)
+    judged = 2 * good >= points
+    calm |= (possible & ~judged)[numbers]       # not even the rest of such a place can be judged
 
     patches, places = [], ndimage.find_objects(numbers)
-    for number in possible:
+    for number in np.flatnonzero(possible & judged):
         place = places[number - 1]
         own = numbers[place] == number
         wide = tuple(slice(max(0, side.start - AROUND), side.stop + AROUND) for side in place)

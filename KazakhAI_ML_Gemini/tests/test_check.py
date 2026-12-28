@@ -1,4 +1,7 @@
 """One stored image is opened, looked through and turned into an answer."""
+import subprocess
+import sys
+import textwrap
 from datetime import datetime, timezone
 
 import numpy as np
@@ -22,7 +25,7 @@ class Stored:
         self.folder, self.wind, self.ice, self.asked = folder, 6.0, 0.0, []
         self.db = np.full((40 * KM, 40 * KM), -18.0)
 
-    def save(self, resolution=40, bands=2):
+    def save(self, resolution=40, bands=2, valid_share=1.0):
         grain = 10 * np.log10(np.random.default_rng(1).gamma(14, 1 / 14, self.db.shape))
         level = np.round((self.db + grain + 60) * 500).astype(np.uint16)
         path = self.folder / "image.tif"
@@ -32,7 +35,8 @@ class Stored:
             for band in range(1, bands + 1):
                 out.write(level if band == 1 else np.zeros_like(level), band)
         saved = files.save(path, "radar/2025/08/image.tif")
-        return {"image_id": "A", "captured_at": CAPTURED, "file_key": saved.key, "file_sha256": saved.sha256}
+        return {"image_id": "A", "captured_at": CAPTURED, "file_key": saved.key, "file_sha256": saved.sha256,
+                "valid_share": valid_share}
 
     def conditions(self, when):
         self.asked.append(when)
@@ -52,9 +56,9 @@ def test_dark_line_is_a_possible_slick(stored):
     stored.db[10 * KM:30 * KM, 20 * KM:21 * KM] -= 5
     found = check_image(stored.save())
     assert found.result == "possible_slicks" and len(found.patches) == 1
-    assert found.checkable_share > 0.99 and set(found.left_out) == {"shore", "ice", "wind", "calm_water"}
+    assert found.checkable_share > 0.99 and set(found.left_out) == {"shore", "ice", "wind", "calm_water", "no_data"}
     assert (found.wind_low_ms, found.wind_high_ms, found.weather_source) == (6, 6, "a weather model")
-    assert found.detector == "dark-patch-2" and stored.asked == [CAPTURED]
+    assert found.detector == "dark-patch-3" and stored.asked == [CAPTURED]
     patch = found.patches[0]
     (lon,), (lat,) = transform("EPSG:32639", "EPSG:4326", [LEFT + 20_500], [TOP - 20_000])
     assert patch.centre_lon == pytest.approx(lon, abs=0.002) and patch.centre_lat == pytest.approx(lat, abs=0.002)
@@ -90,6 +94,13 @@ def test_everything_in_a_result_fits_in_the_database(stored, db):
     db.check_done(image, check_image(image), now)
     assert db.count_checks() == {"done": 1} and len(db.patches_of("A")) == 1
 
+def test_missing_data_counts_as_sea_that_nobody_can_judge(stored):
+    found = check_image(stored.save(valid_share=0.04))
+    assert (found.result, found.checkable_share, found.left_out["no_data"]) == ("not_reliable", 0.04, 0.96)
+    stored.ice = 0.9
+    found = check_image(stored.save(valid_share=0.7))
+    assert (found.checkable_share, found.left_out["ice"], found.left_out["no_data"]) == (0, 0.7, 0.3)
+
 def test_changed_file_is_not_used(stored):
     image = {**stored.save(), "file_sha256": "0" * 64}
     with pytest.raises(CheckError, match="^The stored file has changed since it was downloaded.$"):
@@ -115,3 +126,36 @@ def test_missing_weather_is_told_before_the_file_is_fetched(stored, monkeypatch)
     monkeypatch.setattr(check_module, "conditions_at", away)
     with pytest.raises(WeatherNotReady):
         check_image({**stored.save(), "file_key": "gone.tif"})
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the memory use from /proc")
+def test_largest_image_fits_in_the_server(stored):
+    """The worker on Railway has 1 GB of memory for everything. The largest box around 33 seconds
+    of the watched sea has 47 million points, and a net of dark lines makes one very large patch."""
+    tile = np.random.default_rng(1).normal(-18, 1.2, (550, 550))
+    tile[::25], tile[:, ::25] = -24, -24
+    tile = np.round((tile + 60) * 500).astype(np.uint16)
+    path = stored.folder / "large.tif"
+    with rasterio.open(path, "w", driver="GTiff", width=6050, height=7700, count=1, dtype="uint16", crs="EPSG:32639",
+                       nodata=0, transform=Affine(40, 0, LEFT - 100_000, 0, -40, TOP + 200_000)) as out:
+        for top in range(0, 7700, 550):
+            out.write(np.tile(tile, (1, 11)), 1, window=((top, top + 550), (0, 6050)))
+    saved = files.save(path, "large.tif")
+    script = textwrap.dedent(f"""
+        import time
+        import numpy as np
+        from affine import Affine
+        import src.worker
+        import src.detection.check as check
+        from src.detection.conditions import Conditions
+        squares = np.ones((40, 40), np.float32)
+        check.conditions_at = lambda when: Conditions(squares * 6, squares * 0, Affine(0.25, 0, 46, 0, -0.25, 48), "test")
+        began = time.monotonic()
+        check.check_image(dict(image_id="A", captured_at=None, file_key="large.tif", file_sha256="{saved.sha256}", valid_share=1))
+        seconds = round(time.monotonic() - began)
+        status = dict(line.split(":", 1) for line in open("/proc/self/status"))
+        print(int(status["VmHWM"].split()[0]) // 1024, seconds)
+    """)
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=100)
+    assert done.returncode == 0, done.stderr
+    megabytes, seconds = map(int, done.stdout.split())
+    assert megabytes < 700 and seconds < 60, done.stdout

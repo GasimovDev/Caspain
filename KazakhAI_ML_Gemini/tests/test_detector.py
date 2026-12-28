@@ -1,12 +1,8 @@
-import subprocess
-import sys
-import textwrap
-
 import numpy as np
 import pytest
 from affine import Affine
 
-from src.detection.detector import DETECTOR, find_patches
+from src.detection.detector import DETECTOR, brightness_of, find_patches
 
 PLACE = Affine(40, 0, 400_000, 0, -40, 4_700_000)     # a real place on the 40 m grid of the images
 KM = 25                                                # pixels of 40 m in a kilometre
@@ -32,7 +28,7 @@ class Sea:
                 slice(round(left * scale), round((left + width) * scale)))
     def look(self):
         vv = np.where(self.no_data, 0, levels(self.db + self.grain)).astype(np.uint16)
-        return find_patches(vv, self.shore, self.wind.astype(np.float32), self.ice.astype(np.float32), PLACE)
+        return find_patches(*brightness_of(vv), self.shore, self.wind.astype(np.float32), self.ice.astype(np.float32), PLACE)
 
 def line(**options):
     return Sea(**options).darken(10, 20, 20, 0.8, by=5)
@@ -47,7 +43,7 @@ def test_dark_line_is_outlined():
     assert patch.wind_ms == pytest.approx(6)
     assert found.checkable_share == pytest.approx(1, abs=0.01)
     assert (found.wind_low_ms, found.wind_high_ms) == (6, 6)
-    assert DETECTOR == "dark-patch-2"
+    assert DETECTOR == "dark-patch-3"
 
 def test_outline_is_where_the_line_is():
     patch = line().look().patches[0]
@@ -110,14 +106,19 @@ def test_an_image_without_any_data():
     found = sea.look()
     assert found.patches == [] and found.checkable_share == 0
 
-def test_large_calm_area_is_left_out():
-    sea = Sea(km=60).darken(15, 15, 30, 30, by=16)
-    found = sea.look()
+@pytest.mark.parametrize("height,width,by", [(30, 30, 16), (20, 8, 5), (7, 7, 5)])
+def test_large_calm_area_is_left_out(height, width, by):
+    found = Sea(km=60).darken(15, 15, height, width, by=by).look()
     assert found.patches == []
-    # The calm square is 25% of the sea. A strip of about 3.6 km around it cannot be judged
-    # either, because there the comparison is already with calm water.
-    assert found.left_out["calm_water"] == pytest.approx(37.2 ** 2 / 60 ** 2, abs=0.03)
-    assert found.checkable_share == pytest.approx(1 - 37.2 ** 2 / 60 ** 2, abs=0.03)
+    assert found.left_out["calm_water"] == pytest.approx(height * width / 60 ** 2, abs=0.01)
+    assert found.checkable_share == pytest.approx(1 - height * width / 60 ** 2, abs=0.01)
+
+@pytest.mark.parametrize("height,width,by", [(20, 3, 5), (20, 5, 5), (20, 5, 10), (5.5, 5.5, 5), (50, 5.4, 5)])
+def test_wide_slick_is_found(height, width, by):
+    """The largest spills matter most, up to 6 km wide and 300 km2."""
+    found = Sea(km=60).darken(5, 25, height, width, by=by).look()
+    assert [patch.area_km2 for patch in found.patches] == [pytest.approx(height * width, rel=0.1)]
+    assert found.checkable_share > 0.9
 
 def test_patch_among_many_others_is_calm_water():
     sea = Sea()
@@ -182,24 +183,3 @@ def test_odd_number_of_rows():
     sea.db, sea.grain, sea.no_data = sea.db[:-1, :-1], sea.grain[:-1, :-1], sea.no_data[:-1, :-1]
     sea.shore, sea.wind, sea.ice = (a[:-1, :-1] for a in (sea.shore, sea.wind, sea.ice))
     assert len(sea.look().patches) == 1
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the memory use from /proc")
-def test_largest_image_fits_in_the_server():
-    """The worker on Railway has 1 GB of memory for everything."""
-    script = textwrap.dedent("""
-        import time
-        import numpy as np
-        from affine import Affine
-        from src.detection.detector import find_patches
-        tile = (np.random.default_rng(1).normal(-18, 1.2, (512, 512)) + 60) * 500
-        vv = np.tile(tile.astype(np.uint16), (14, 11))[:7000, :5300]
-        half = (3500, 2650)
-        began = time.monotonic()
-        find_patches(vv, np.zeros(half, bool), np.full(half, 6, np.float32), np.zeros(half, np.float32), Affine.identity())
-        seconds = round(time.monotonic() - began)
-        status = dict(line.split(":", 1) for line in open("/proc/self/status"))
-        print(int(status["VmHWM"].split()[0]) // 1024, seconds)
-    """)
-    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=100)
-    megabytes, seconds = map(int, done.stdout.split())
-    assert megabytes < 600 and seconds < 60, done.stdout
