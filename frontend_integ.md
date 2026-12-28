@@ -160,7 +160,8 @@ Non-streaming REST endpoints return JSON with this shape:
 
 - Most list addresses also report `count` or `returned`.
 - **404** errors return `{"detail": "..."}`.
-- **422** errors mean a parameter is out of range.
+- **422** errors mean a parameter is out of range or a body is not right. `detail` is a list of `{"loc", "msg", ...}`
+  if a field has the wrong name or type, and a sentence if the rules of a review refuse it.
 - **500** admin errors return `{"detail": "..."}` with a message.
 
 ---
@@ -527,7 +528,7 @@ How to show the result:
 
 | `result` | Meaning | Text for the user |
 | :--- | :--- | :--- |
-| `possible_slicks` | At least one dark patch that could be oil | "Possible slicks, not confirmed" |
+| `possible_slicks` | At least one dark patch that could be oil | "Possible slicks, not confirmed". Once each has a `state` other than `waiting`, show those instead |
 | `nothing_found` | No dark patch, and at least half of the sea could be judged | "Nothing found", together with `checkable_share` |
 | `not_reliable` | No dark patch, but more than half of the sea could not be judged | "Could not be judged", with the largest part of `left_out` |
 | `failed` | The search failed three times, or the weather was missing for two days | "Not checked", with `reason` |
@@ -631,7 +632,7 @@ Other finds are blue, places without data are dark grey, and the yellow bar is 1
 }
 ```
 - `oil` makes an incident, or adds the find to the one in `incident_id`. If the find was in an incident before, it goes
-  back to that one. To take it out into one of its own, name `SLICK-<day of the image>-<patch_id>`.
+  back to that one. To take it out into one of its own, name `SLICK-<day of the image>-<patch_id>`, such as `SLICK-20250816-17`.
 - `not_oil` and `unsure` take the find out of its incident. An incident without any piece becomes `withdrawn`.
 
 The answer shows the find, and the incident it belongs to now:
@@ -674,7 +675,8 @@ The answer shows the find, and the incident it belongs to now:
    - Sea level / trends ← `/trends`, `/trends/sea-level`: show the `reason` for now
    - Timeline ← `/timeline` (interval scrubber `start_day`/`end_day`)
 4. **Polling plan (no websocket):** the backend has no push API.
-   - Poll `/health` or `/stats` every 30 to 60 s. The data itself changes about once an hour.
+   - Poll `/health` or `/stats` every 30 to 60 s. Images and weather change about once an hour,
+     incidents as soon as a reviewer answers.
    - A "Refresh data" button should only fetch the lists again. It must not call `/admin/refresh`.
 5. **Error handling:** handle `404` with `{"detail"}`, `"not_available"` with `reason`, and empty lists.
    An empty incident list means that no confirmed slick is stored. It does not mean the sea is clean.
@@ -703,9 +705,9 @@ GET  /
 GET  /api/v1
 GET  /api/v1/health
 GET  /api/v1/incidents                       (+ ?status=&type=&min/max_priority=&limit=)
-GET  /api/v1/incidents/{id}                  404 while there are no incidents
-GET  /api/v1/incidents/{id}/forecast         404 while there are no incidents
-GET  /api/v1/incidents/{id}/risk             404 while there are no incidents
+GET  /api/v1/incidents/{id}                  404 for an unknown incident
+GET  /api/v1/incidents/{id}/forecast         404 until there is a forecast
+GET  /api/v1/incidents/{id}/risk             404 until there is a forecast
 GET  /api/v1/energy-impact
 GET  /api/v1/oil-gas/risk?country=&category=&limit=
 GET  /api/v1/stats

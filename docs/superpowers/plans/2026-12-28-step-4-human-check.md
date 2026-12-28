@@ -4,6 +4,47 @@ Dec 28, 2026
 
 After this step a person looks at each find and answers oil, not oil or unsure. Only “oil” becomes an incident, so `/incidents` gets its first real entries. This plan carries out step 4 of the approved [Caspian backend design](../specs/2026-12-28-caspian-backend-design.md).
 
+## Result
+
+Built on 28 December 2026, version 3.3.0. All tasks are done, and all 481 tests pass.
+
+| Claim | Result |
+| --- | --- |
+| The whole chain works on a real spill | Yes, on my test copy. The three pieces of 16 August 2025 (28, 18 and 3 km²) became one incident of 49 km² with its image ID. After the correction it was `withdrawn`, and every address agreed |
+| Nothing becomes oil without a person | Yes. Without a key and with a wrong one the answer is 401, and nothing is stored |
+| Old finds get their pictures | Yes. All 160 finds in my 52 test images stayed exactly the same and got a picture |
+| Two people see the same thing in the pictures | Open. It needs the two reviewers. Step 8 of the [hosting guide](../../deploy-railway.md) says how |
+| We know how often the detector is wrong | Open until 27 January 2027 |
+
+**The pictures.** I looked at all 160 once. Grey, size and outline can be read in each. 11 of them lie at the edge of their radar image, so sea fills less than 40% of the picture. “Unsure” is the honest answer there.
+
+**As a reviewer would do it.** I followed the hosting guide in a real browser on the test copy: open `/docs`, press Authorize, paste a key, answer “oil”. The incident was there at once.
+
+**The review.** One fresh reviewer read the whole code, and tried it with 480 answers from 8 people at once while images were checked again. There was no error in the code. It found mistakes in the instructions, and all of them are corrected:
+
+- The docs page did not say how to take a find out of a wrong incident.
+- A second reviewer who follows the guide would never see a find that the first one had answered, so the comparison of two people could not work. Now there is a procedure for it.
+- The example keys in the guide were long enough to work. Pasted as printed, they would have opened reviewing with keys that everybody can read.
+
+**Decisions I made while building**
+
+| Decision | What it costs if it is wrong |
+| --- | --- |
+| A find can be taken out into an incident of its own by naming `SLICK-<day of the image>-<patch_id>` | None seen. Without it, a wrong join could not be undone |
+| A withdrawn incident keeps its last size and place | Someone could read them as valid. The status says that they are not |
+| An incident without a priority counts as 0 in the filters `min_priority` and `max_priority` | `max_priority=20` also shows it. Leaving it out could hide a confirmed slick |
+| `total_active_incidents` counts only `active` ones, not `past` ones | None seen |
+| An answer with an unknown field is refused | A frontend must not send extra fields |
+| A key may hold only English letters, digits and signs, without spaces and commas | A key with other letters must be made again |
+
+**Small faults I left for later.** None of them loses an answer.
+
+- For a few seconds during an update that changes tables, the old version can answer 500 to its first calls.
+- Drawing gets slow if one image has very many finds: 12 seconds for 60. The most in my test images was 18.
+- A broken character in the wrong field, or a NUL character in an address, answers 500 instead of 422 or 404.
+- For step 5: an answer writes the whole incident again, so numbers that are calculated later must be calculated again after it.
+- For step 6: when a new detector looks at an old image, it can find an answered slick a second time.
+
 ## What you will be able to do
 
 - Open a list of the finds that wait for an answer, newest first.

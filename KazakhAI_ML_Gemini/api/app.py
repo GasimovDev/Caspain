@@ -194,8 +194,9 @@ class ReviewRequest(BaseModel):
         description="Your judgement. It counts until somebody gives a new one.")
     note: Optional[str] = Field(default=None, description="What you saw, up to 1,000 characters. Only reviewers can read it.")
     incident_id: Optional[str] = Field(
-        default=None, description="Only with \"oil\": the incident that this find is another piece of. Leave it out "
-                                  "for a new incident.")
+        default=None, description="Only with \"oil\": the incident that this find is another piece of. Without it the find "
+                                  "goes back to the incident it was in last, or gets a new one. To take it out into one "
+                                  "of its own, write SLICK-<day of the image>-<patch_id>, such as SLICK-20261228-17.")
 
 
 class RefreshRequest(BaseModel):

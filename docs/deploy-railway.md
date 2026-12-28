@@ -142,7 +142,7 @@ Every find waits for a person. Only when somebody calls it oil does it become an
    comma between two people:
 
    ```
-   reviewer-1:FirstLongKeyFirstLongKey,reviewer-2:SecondLongKeySecondLongKey
+   reviewer-1:<key of the first>,reviewer-2:<key of the second>
    ```
 
 4. Press **Deploy**. After about a minute, `reviewing.status` in `/api/v1/health` is `ready`. If it is `not_set_up`, the
@@ -167,8 +167,23 @@ To take a key away, delete that part from the setting and deploy again. The answ
 | `unsure` | You cannot tell, or the find lies at the edge of the image and most of it is missing |
 
 If a slick has several pieces, answer the first one, copy the `incident_id` from the reply, and send it with the
-others: `{"answer": "oil", "incident_id": "SLICK-20261228-17"}`. A wrong answer is no problem: answer again, and the
-new one counts.
+others: `{"answer": "oil", "incident_id": "SLICK-20261228-17"}`.
+
+**How to correct an answer**
+
+Answer again. The latest answer counts, whoever gave it. If you joined a find to the wrong incident, `oil` alone puts it
+back there. Name the right incident instead, or give the find one of its own with
+`SLICK-<day of the image>-<patch_id>`, such as `SLICK-20261228-18` for find 18 in an image of 28 December 2026.
+
+**How to test whether two people see the same thing**
+
+An answered find leaves the list, so choose the finds first:
+
+1. Before anyone answers, open `/api/v1/candidates?limit=20` and send the 20 numbers to both people.
+2. Both open only the pictures, at `/api/v1/candidates/<patch_id>/image`, and answer all 20 without talking about them
+   and without looking at the lists, because those show the other person's answer.
+3. `answered_by_two` in `/api/v1/stats` is then 20, and `two_agree` says how often they agree.
+4. Where they disagree, the later answer counts for now. Look at those finds together and answer them once more.
 
 ## What it costs
 

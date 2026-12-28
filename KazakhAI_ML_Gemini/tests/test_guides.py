@@ -62,3 +62,16 @@ def test_frontend_guide_describes_finds_and_incidents(client, db, monkeypatch):
     assert [field for field in fields if f'"{field}"' not in text] == []
     paths = [path for path in client.get("/openapi.json").json()["paths"] if "candidates" in path]
     assert len(paths) == 5 and [path for path in paths if path not in text] == []
+
+def test_example_keys_of_the_hosting_guide_do_not_open_reviewing(monkeypatch):
+    from api.auth import reviewing_problem
+    guide = (REPO / "docs" / "deploy-railway.md").read_text(encoding="utf-8")
+    (example,) = [line.strip() for line in guide.splitlines() if line.strip().startswith("reviewer-1:")]
+    monkeypatch.setenv("REVIEWER_KEYS", example)          # pasted as it is printed in the public repo
+    assert reviewing_problem() is not None
+
+def test_reviewers_are_told_how_to_undo_a_join(client):
+    schema = client.get("/openapi.json").json()["components"]["schemas"]["ReviewRequest"]["properties"]
+    guide = (REPO / "docs" / "deploy-railway.md").read_text(encoding="utf-8")
+    assert "SLICK-<day of the image>-<patch_id>" in schema["incident_id"]["description"]
+    assert "SLICK-<day of the image>-<patch_id>" in guide
