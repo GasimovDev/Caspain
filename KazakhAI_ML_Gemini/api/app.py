@@ -121,9 +121,9 @@ class SegmentRequest(BaseModel):
 
 
 class RefreshRequest(BaseModel):
-    """Optional body for the admin refresh trigger (reserved for future filters)."""
+    """Optional body for the admin refresh trigger."""
 
-    recompute_weather: bool = Field(default=True, description="Whether to ingest live weather during refresh.")
+    recompute_weather: bool = Field(default=True, description="Whether to collect live weather during refresh.")
 
 
 @app.get("/", summary="Root API Health Checkpoint")

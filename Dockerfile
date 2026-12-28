@@ -1,8 +1,5 @@
-# Khudaferin - Caspian Sea AI Marine Pollution & Hydrodynamics Logic API
-# Railway deployment image. Minimal & torch-free on purpose: the API serves
-# verified pipeline checkpoints, so the multi-GB ML training stack is excluded.
-# Torch-only modules (src/models, src/ingestion/contract_loader) are never
-# imported by the server code path (api/app.py).
+# Khudaferin - Caspian Sea pollution API
+# Railway deployment image, with only what the API server needs.
 
 FROM python:3.12-slim
 
@@ -17,7 +14,7 @@ WORKDIR /app
 COPY KazakhAI_ML_Gemini/requirements-server.txt ./requirements-server.txt
 RUN pip install --upgrade pip && pip install -r requirements-server.txt
 
-# --- Layer 2: application code + verified pipeline checkpoints (seed data) --
+# --- Layer 2: application code -----------------------------------------------
 COPY KazakhAI_ML_Gemini/api ./api
 COPY KazakhAI_ML_Gemini/src ./src
 COPY KazakhAI_ML_Gemini/run.py ./run.py

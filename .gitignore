@@ -23,8 +23,7 @@ env/
 .coverage
 htmlcov/
 
-# Runtime data / generated checkpoints are intentionally committed;
-# SQLite operational store is derived and regenerated on startup.
+# The SQLite database belongs to the running server and is never committed.
 *.db
 *.db-journal
 *.db-wal

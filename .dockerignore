@@ -27,11 +27,11 @@ pipeline/
 **/*.db-wal
 **/*.db-shm
 
-# Runtime SQLite store is regenerated on boot from committed checkpoints
+# The database belongs to the running server, never to the image
 KazakhAI_ML_Gemini/data/
 
 # Docs / scratch (not needed in the container)
-REMAINING_PROJECT_TASKS.md
+docs/
 frontend_integ.md
 pipeline_inst.md
 *.log
