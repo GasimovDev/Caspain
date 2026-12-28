@@ -69,6 +69,8 @@ def _run_refresh_with_weather() -> Dict[str, Any]:
 async def lifespan(app: FastAPI):
     logger.info("Logic API starting - bootstrapping SQLite operational store...")
     global _scheduler
+    # Opening the database deletes demo rows. If that fails, the server must not start.
+    db = _get_db()
     try:
         _run_refresh()
         logger.info("SQLite operational store ready.")
@@ -77,7 +79,7 @@ async def lifespan(app: FastAPI):
     # The first pass runs immediately and collects the weather, so a slow weather
     # service never delays the server start.
     from src.pipeline.scheduler import CaspianScheduler
-    _scheduler = CaspianScheduler(_get_db(), refresh_fn=lambda: _run_refresh_with_weather())
+    _scheduler = CaspianScheduler(db, refresh_fn=lambda: _run_refresh_with_weather())
     _scheduler.start()
     yield
     _scheduler.stop()
@@ -413,6 +415,7 @@ def get_regional_heatmap() -> Dict[str, Any]:
     return not_available(
         "regional_heatmap_grid",
         "The risk map is not available yet. It needs confirmed slicks.",
+        grid_resolution=None,
         grid_cells=[],
     )
 

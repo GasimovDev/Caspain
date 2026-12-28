@@ -4,6 +4,7 @@ Caspian Sea oil & gas and renewable energy infrastructure asset catalog.
 Dependency-free static catalog of high-value offshore assets around the
 Caspian basin. Used by the Oil & Gas risk scoring. Coordinates are approximate
 operational centroids of the named fields / terminals / ports / refineries.
+Names and positions have not been checked against an official source yet.
 """
 
 from __future__ import annotations
@@ -33,12 +34,8 @@ _RAW_ASSETS: List[tuple] = [
     # --- Natural gas -------------------------------------------------------------------
     ("PLAT_SANGACHAL", "Sangachal Export Terminal", "terminal", "export_terminal",
      "Azerbaijan", 39.98, 49.5),
-    ("PIPE_CPC_CASPIAN", "CPC - Caspian Pipeline Consortium (offshore leg)", "pipeline", "export_pipeline",
-     "Kazakhstan", 44.0, 52.2),
     ("PIPE_BAKU_TBILISI", "Baku-Tbilisi-Ceyhan (BTC) start", "pipeline", "export_pipeline",
      "Azerbaijan", 40.05, 49.3),
-    ("PIPE_AKTAU_TUBE", "Aktau-Makhachkala pipeline corridor", "pipeline", "export_pipeline",
-     "Kazakhstan", 43.6, 52.7),
     # --- Ports -------------------------------------------------------------------------
     ("PORT_AKTAU", "Port of Aktau", "port", "cargo_port", "Kazakhstan", 43.65, 51.26),
     ("PORT_KURYK", "Kuryk Port", "port", "cargo_port", "Kazakhstan", 43.2, 51.7),

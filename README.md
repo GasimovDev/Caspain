@@ -33,8 +33,8 @@ cd KazakhAI_ML_Gemini
 ./run.sh          # Windows: run.bat     → http://localhost:8000
 ```
 
-On start the server opens its SQLite database, deletes any leftover demo rows once, loads the list of
-ports and platforms, and starts a background scheduler. The scheduler collects weather from
+On start the server opens its SQLite database, deletes any demo rows in it, loads the list of ports and
+platforms, and starts a background scheduler. If the demo rows cannot be deleted, it does not start. The scheduler collects weather from
 Open-Meteo right away and then every `REFRESH_INTERVAL_SECONDS`. If a weather station cannot be read,
 nothing is stored for it.
 
@@ -46,7 +46,7 @@ nothing is stored for it.
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `ADMIN_API_KEY` | not set | Key for the `/admin` addresses. While it is not set, they are closed. |
+| `ADMIN_API_KEY` | not set | Key for the `/admin` addresses, in English letters and digits. While it is not set, they are closed. |
 | `DATABASE_PATH` | `data/kazakh_ai.db` | Path of the SQLite file. |
 | `DATA_DIR` | `data/` | Folder for the SQLite file, used when `DATABASE_PATH` is not set. |
 | `REFRESH_INTERVAL_SECONDS` | `3600` | Time between background refreshes. |

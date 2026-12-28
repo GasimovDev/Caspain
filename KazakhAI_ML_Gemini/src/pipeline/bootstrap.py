@@ -29,9 +29,9 @@ def run_full_refresh(db: Optional[CaspianDatabase] = None) -> Dict[str, Any]:
 
 
 def _run_full_refresh_locked(db: CaspianDatabase) -> Dict[str, Any]:
-    db.purge_demo_data()
-
-    for asset in build_asset_catalog():
+    catalog = build_asset_catalog()
+    db.delete_infrastructure_except([asset["asset_id"] for asset in catalog])
+    for asset in catalog:
         db.upsert_infrastructure(asset)
     db.commit()
 

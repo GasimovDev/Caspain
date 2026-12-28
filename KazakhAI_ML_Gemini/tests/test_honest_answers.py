@@ -41,11 +41,12 @@ def test_dollar_values_are_null(client):
     assert stats["total_maintenance_savings_usd"] is None
     assert stats["total_disruption_avoided_usd"] is None
     assets = client.get("/api/v1/assets").json()["assets"]
-    assert len(assets) == 23 and all(a["replacement_value_usd"] is None for a in assets)
+    assert len(assets) == 21 and all(a["replacement_value_usd"] is None for a in assets)
 
 def test_no_demo_ids_left_in_code():
     root = Path(__file__).resolve().parent.parent
-    code = "".join(p.read_text(encoding="utf-8") for d in ("api", "src") for p in (root / d).rglob("*.py"))
+    code = "".join(p.read_text(encoding="utf-8") for d in ("api", "src") for p in (root / d).rglob("*.py")
+                   if p.name != "demo_records.py")  # the list of what to delete
     assert "SPILL_2026" not in code and "OBS_2026" not in code
 
 
@@ -68,3 +69,13 @@ def test_scheduler_starts_even_if_the_first_refresh_fails(tmp_path, monkeypatch)
     monkeypatch.setattr(app_module, "_run_refresh", broken)
     with TestClient(app_module.app) as c:
         assert c.get("/api/v1/health").json()["background_scheduler"]["status"] == "active"
+
+
+def test_pipelines_that_do_not_exist_are_not_listed(client):
+    ids = {a["asset_id"] for a in client.get("/api/v1/assets").json()["assets"]}
+    assert not ids & {"PIPE_CPC_CASPIAN", "PIPE_AKTAU_TUBE"}
+
+
+def test_heatmap_keeps_every_field_name(client):
+    body = client.get("/api/v1/heatmap/grid").json()
+    assert body["grid_resolution"] is None and body["grid_cells"] == []

@@ -1,10 +1,10 @@
 """
 Oil & Gas infrastructure risk scoring (Stages 5-6, Backend Task 7).
 
-For every detected pollution incident, computes per-asset risk against offshore
-platforms, pipelines, ports, export terminals and refineries around the Caspian
-Sea: distance, expected pollution arrival time, threat level, risk score and a
-suggested inspection priority. Results are persisted to the SQLite database.
+For every pollution incident with a stored drift forecast, computes per-asset risk
+against offshore platforms, pipelines, ports, export terminals and refineries around
+the Caspian Sea: distance, expected arrival time, threat level, risk score and a
+suggested inspection priority. An incident with a missing input gets no score.
 """
 
 from __future__ import annotations
@@ -39,6 +39,9 @@ ASSET_CRITICALITY = {
     "renewable": 0.55,
 }
 
+# Without these values an incident cannot be scored.
+REQUIRED_FIELDS = ("coordinates_lat", "coordinates_lon", "toxicity_score", "detection_confidence")
+
 ARRIVAL_SLICE_KM = 40.0  # "reaches asset" threshold in km from a weekly centroid
 
 
@@ -62,49 +65,15 @@ def _inspection_priority(score: float) -> str:
     return "Routine"
 
 
-def estimate_arrival_days(
-    incident_lat: float,
-    incident_lon: float,
-    asset_lat: float,
-    asset_lon: float,
-    forecasts: List[Dict[str, Any]],
-) -> float:
-    """Estimates how many days until pollution reaches an asset.
-
-    Uses the drift forecast weekly centroids when available; otherwise derives
-    a drift speed from the week-1 displacement and projects linearly.
-    """
-    weekly = sorted([f for f in forecasts if f.get("horizon_week") == f.get("horizon_week")],
-                    key=lambda f: f.get("horizon_week", 0))
-    # Deduplicate by horizon_week (keep first frame of each week)
-    seen: Dict[int, Dict[str, Any]] = {}
-    for f in forecasts:
-        w = int(f.get("horizon_week", 0))
-        if w not in seen:
-            seen[w] = f
-    weekly = [seen[w] for w in sorted(seen)]
-
-    if weekly:
-        for f in weekly:
-            dist = haversine_km(asset_lat, asset_lon, float(f.get("centroid_lat", incident_lat)),
-                                float(f.get("centroid_lon", incident_lon)))
-            day = float(f.get("forecast_day", 0))
-            if dist <= ARRIVAL_SLICE_KM and day > 0:
-                return max(0.0, round(day - 0.0, 1))
-        # Extrapolate using first-week drift speed
-        if len(weekly) >= 2:
-            f0, f1 = weekly[0], weekly[1]
-            speed_km_day = haversine_km(float(f0.get("centroid_lat", incident_lat)),
-                                        float(f0.get("centroid_lon", incident_lon)),
-                                        float(f1.get("centroid_lat", incident_lat)),
-                                        float(f1.get("centroid_lon", incident_lon))) / max(
-                1.0, float(f1.get("forecast_day", 1.0)))
-            init_dist = haversine_km(incident_lat, incident_lon, asset_lat, asset_lon)
-            if speed_km_day > 0.1:
-                return round(init_dist / speed_km_day, 1)
-
-    # Fallback: heuristic from current distance
-    return round(haversine_km(incident_lat, incident_lon, asset_lat, asset_lon) / 9.0, 1)
+def forecast_arrival_days(
+    asset_lat: float, asset_lon: float, forecasts: List[Dict[str, Any]],
+) -> Optional[float]:
+    """First forecast day on which the slick is near the asset, or None if it never is."""
+    days = [
+        float(f["forecast_day"]) for f in forecasts
+        if haversine_km(asset_lat, asset_lon, f["centroid_lat"], f["centroid_lon"]) <= ARRIVAL_SLICE_KM
+    ]
+    return round(min(days), 1) if days else None
 
 
 class OilGasRiskEngine:
@@ -114,13 +83,15 @@ class OilGasRiskEngine:
         self.db = db or CaspianDatabase()
 
     def score_incident(self, incident: Dict[str, Any]) -> List[Dict[str, Any]]:
-        lat = float(incident.get("coordinates_lat", 40.0))
-        lon = float(incident.get("coordinates_lon", 51.0))
-        ptype = incident.get("pollution_type", "unknown")
-        type_impact = TYPE_IMPACT.get(ptype, 0.5)
-        toxicity = float(incident.get("toxicity_score", 0.5) or 0.5)
-        confidence = float(incident.get("detection_confidence", 0.9) or 0.9)
-        forecasts = self.db.forecasts_for(incident["incident_id"])
+        incident_id = incident["incident_id"]
+        forecasts = self.db.forecasts_for(incident_id)
+        missing = [field for field in REQUIRED_FIELDS if incident.get(field) is None]
+        if missing or not forecasts:
+            logger.info(f"No risk score for {incident_id}: missing {', '.join(missing) or 'forecast'}")
+            return []
+        lat, lon = incident["coordinates_lat"], incident["coordinates_lon"]
+        toxicity, confidence = incident["toxicity_score"], incident["detection_confidence"]
+        type_impact = TYPE_IMPACT.get(incident.get("pollution_type"), 0.5)
 
         scored = []
         for asset in build_asset_catalog():
@@ -130,7 +101,9 @@ class OilGasRiskEngine:
             if distance_km > 300.0:
                 continue  # out of operational threat radius
 
-            arrival_days = estimate_arrival_days(lat, lon, asset_lat, asset_lon, forecasts)
+            arrival_days = forecast_arrival_days(asset_lat, asset_lon, forecasts)
+            if arrival_days is None:
+                continue  # the forecast never reaches this asset
             criticality = ASSET_CRITICALITY.get(asset["category"], 0.5)
 
             # Proximity term: 100 at 0 km decaying to ~15 at 200 km
@@ -148,7 +121,7 @@ class OilGasRiskEngine:
             risk_score = round(max(0.0, min(100.0, risk_score)), 2)
 
             record = {
-                "incident_id": incident["incident_id"],
+                "incident_id": incident_id,
                 "asset_id": asset["asset_id"],
                 "distance_km": round(distance_km, 2),
                 "arrival_days": arrival_days,
@@ -157,18 +130,24 @@ class OilGasRiskEngine:
                 "inspection_priority": _inspection_priority(risk_score),
                 "computed_at": datetime.now(timezone.utc).isoformat(),
             }
-            self.db.upsert_risk_score(record)
             scored.append({**record, "asset": asset})
 
+        for row in scored:
+            self.db.upsert_risk_score(row)
         scored.sort(key=lambda r: r["risk_score"], reverse=True)
         return scored
 
     def recompute_all(self) -> Dict[str, Any]:
-        incidents = self.db.all_incidents()
-        total_rows = 0
-        for inc in incidents:
-            rows = self.score_incident(inc)
+        # Every score is recomputed, so none may survive from an older forecast.
+        self.db.conn.execute("DELETE FROM risk_scores")
+        scored, total_rows = 0, 0
+        for inc in self.db.all_incidents():
+            try:
+                rows = self.score_incident(inc)
+            except Exception as exc:  # one bad record must not stop the others
+                logger.error(f"Could not score {inc['incident_id']}: {exc!r}")
+                continue
+            scored += bool(rows)
             total_rows += len(rows)
-            logger.info(f"Scored {len(rows)} assets for {inc['incident_id']}")
         self.db.commit()
-        return {"incidents_scored": len(incidents), "risk_rows": total_rows}
+        return {"incidents_scored": scored, "risk_rows": total_rows}

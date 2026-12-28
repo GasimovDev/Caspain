@@ -18,6 +18,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Iterator
 
+from src.storage.demo_records import DEMO_INCIDENT_IDS
+
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
 logger = logging.getLogger("CaspianSQLiteStorage")
 
@@ -226,11 +228,11 @@ CREATE INDEX IF NOT EXISTS idx_weather_time ON weather_history(observed_at);
 # database from which those rows have been removed.
 DATA_VERSION = 2
 
-# Every table that held demo rows, child tables before the incidents they point to.
-_DEMO_TABLES = (
-    "forecasts", "risk_scores", "energy_impacts", "incidents", "heatmap_cells",
-    "anomaly_masks", "sea_level", "trends", "weather_history",
-)
+# Tables that only the demo release fills.
+_DEMO_ONLY_TABLES = ("energy_impacts", "heatmap_cells", "anomaly_masks", "sea_level", "trends")
+
+# Tables that also hold real rows, child tables before the incidents they point to.
+_INCIDENT_TABLES = ("forecasts", "risk_scores", "incidents")
 
 
 class CaspianDatabase:
@@ -247,9 +249,16 @@ class CaspianDatabase:
         with _DB_LOCK:
             raw_conn.execute("PRAGMA foreign_keys = ON;")
             raw_conn.execute("PRAGMA journal_mode = WAL;")
-            raw_conn.executescript(SCHEMA_SQL)
-            self._add_missing_columns(raw_conn)
-            raw_conn.commit()
+            try:
+                raw_conn.executescript(SCHEMA_SQL)
+                self._add_missing_columns(raw_conn)
+                self._remove_demo_rows(raw_conn)
+                raw_conn.commit()
+            except Exception:
+                # Never serve a file that may still hold demo rows.
+                raw_conn.rollback()
+                raw_conn.close()
+                raise
         logger.info(f"Connected to SQLite operational database: {self.db_path}")
 
     @staticmethod
@@ -258,6 +267,31 @@ class CaspianDatabase:
         columns = {row[1] for row in raw_conn.execute("PRAGMA table_info(weather_history)")}
         if "air_temp_c" not in columns:
             raw_conn.execute("ALTER TABLE weather_history ADD COLUMN air_temp_c REAL")
+
+    @staticmethod
+    def _remove_demo_rows(raw_conn: sqlite3.Connection) -> None:
+        """Deletes the hackathon demo rows. Runs on every open, in one transaction.
+
+        A database that was never cleaned holds nothing else, so all its rows go.
+        Later only rows known to be demo rows are deleted: the demo release puts
+        them back if it is ever started on the same file.
+        """
+        version = raw_conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version").fetchone()[0]
+        for table in _DEMO_ONLY_TABLES:
+            raw_conn.execute(f"DELETE FROM {table}")
+        if version < DATA_VERSION:
+            for table in (*_INCIDENT_TABLES, "weather_history"):
+                raw_conn.execute(f"DELETE FROM {table}")
+            raw_conn.execute("INSERT INTO schema_version (version) VALUES (?)", (DATA_VERSION,))
+            return
+        marks = ", ".join("?" * len(DEMO_INCIDENT_IDS))
+        for table in _INCIDENT_TABLES:
+            raw_conn.execute(f"DELETE FROM {table} WHERE incident_id IN ({marks})", DEMO_INCIDENT_IDS)
+        # The demo release stored air temperature as sea temperature and wind in km/h.
+        raw_conn.execute(
+            "DELETE FROM weather_history WHERE source = 'synthetic-fallback' "
+            "OR (air_temp_c IS NULL AND sea_surface_temp_c IS NOT NULL)"
+        )
 
     @contextmanager
     def locked(self) -> Iterator[None]:
@@ -278,31 +312,6 @@ class CaspianDatabase:
             self.conn._conn.close()
         except sqlite3.ProgrammingError:
             pass
-
-    def _schema_version(self) -> int:
-        row = self.conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version").fetchone()
-        return int(row[0])
-
-    def purge_demo_data(self) -> bool:
-        """Deletes the hackathon demo rows, once per database.
-
-        Returns True if it deleted, False if this database was already cleaned.
-        The deletes and the version mark are one transaction, so an interrupted
-        purge runs again and a finished one can never touch real incidents.
-        """
-        with self.locked():
-            if self._schema_version() >= DATA_VERSION:
-                return False
-            try:
-                for table in _DEMO_TABLES:
-                    self.conn.execute(f"DELETE FROM {table}")
-                self.conn.execute("INSERT INTO schema_version (version) VALUES (?)", (DATA_VERSION,))
-                self.conn.commit()
-            except Exception:
-                self.conn.rollback()
-                raise
-            logger.info("Demo rows removed from the database.")
-            return True
 
     # ------------------------------------------------------------------ write
     def upsert_incident(self, inc: Dict[str, Any]) -> None:
@@ -345,6 +354,12 @@ class CaspianDatabase:
              json.dumps(cell.get("bounding_box")), cell.get("threat_severity_score"),
              cell.get("zone_classification"), json.dumps(cell.get("layer_breakdown"))),
         )
+
+    def delete_infrastructure_except(self, asset_ids: List[str]) -> None:
+        """Deletes the assets that are no longer in the catalog, with their risk scores."""
+        marks = ", ".join("?" * len(asset_ids))
+        for table in ("risk_scores", "infrastructure"):
+            self.conn.execute(f"DELETE FROM {table} WHERE asset_id NOT IN ({marks})", asset_ids)
 
     def upsert_infrastructure(self, asset: Dict[str, Any]) -> None:
         self.conn.execute(

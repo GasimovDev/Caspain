@@ -12,12 +12,12 @@ are now empty until real slicks have been found and confirmed.
 
 | Address | Before | Now |
 | :--- | :--- | :--- |
-| `/incidents`, `/oil-gas/risk`, `/timeline` | Four demo incidents and their rows | `"status": "success"` with empty lists |
+| `/incidents`, `/oil-gas/risk`, `/timeline` | Demo incidents and their rows | `"status": "success"` with empty lists |
 | `/energy-impact`, `/trends`, `/trends/sea-level`, `/anomalies`, `/heatmap/grid` | Invented numbers | `"status": "not_available"`, a `reason` to show the user, and the usual fields empty |
 | `/forecast/trajectory/{id}` | The same demo animation for every id | `404` |
 | `/detect/segment` | The same demo polygon for every request | `404` |
 | `/stats` | Dollar totals | `total_maintenance_savings_usd` and `total_disruption_avoided_usd` are `null` |
-| `/assets` | A dollar value per asset | `replacement_value_usd` is `null` |
+| `/assets` | A dollar value per asset, and two pipelines that do not exist | `replacement_value_usd` is `null`, and those two (`PIPE_CPC_CASPIAN`, `PIPE_AKTAU_TUBE`) are gone |
 | `/health` | Fixed accuracy claims | `active_models` has the keys `slick_detection`, `drift_forecast` and `cleanup_priority`, all `"not_available"` for now |
 | `/weather` | Wind in km/h labelled as m/s, air temperature labelled as sea temperature, made-up rows when offline | Wind really in m/s, new field `air_temp_c`, `sea_surface_temp_c` is `null`, no made-up rows |
 | `/admin/refresh`, `/admin/weather` | Open to anyone | Need the `X-API-Key` header |
@@ -149,6 +149,7 @@ state of the background scheduler. `background_scheduler.status` is `"active"` o
   "project": "khudaferin",
   "api_version": "3.0.0",
   "region_coverage": "Caspian Sea Basin (EPSG:4326)",
+  "storage_backend": "SQLite (dependency-free operational store)",
   "active_models": {
     "slick_detection": "not_available",
     "drift_forecast": "not_available",
@@ -245,7 +246,8 @@ risk panel. `404` when there are no scores.
 ### 3.4 Oil & Gas risk & infrastructure
 
 #### `GET /api/v1/oil-gas/risk`
-**Purpose:** risk per asset, highest first. Empty until slicks have been confirmed.
+**Purpose:** risk per asset, highest first. Only assets that the drift forecast reaches are listed, so
+it is empty until there are confirmed slicks with a forecast.
 ```jsonc
 {
   "status":"success","data_type":"oil_gas_risk","returned":1,
@@ -262,13 +264,14 @@ Query params (optional): `country`, `category`, `limit` (default 200).
   "arrival_days": 3.3,            // how many days until slick reaches asset
   "threat_level": "CRITICAL",     // LOW | MODERATE | HIGH | CRITICAL
   "risk_score": 82.86,            // 0..100
-  "inspection_priority": "IMMEDIATE", // IMMEDIATE | SHORT-TERM | MONITOR
+  "inspection_priority": "IMMEDIATE", // IMMEDIATE | Within 48 hours | Within 7 days | Routine
   "computed_at": "ISO"
 }
 ```
 
 #### `GET /api/v1/assets`
-**Purpose:** infrastructure catalog (platforms, ports, pipelines, refineries, renewables). Positions are approximate.
+**Purpose:** infrastructure catalog (platforms, ports, pipelines, refineries, renewables). Names and
+positions are approximate and not yet checked against an official source.
 `?category=` filters. Response: `{ "status","assets":[Asset],"count":n }`.
 
 #### 3.4.2 The `Asset` object
@@ -276,7 +279,7 @@ Query params (optional): `country`, `category`, `limit` (default 200).
 {
   "asset_id": "PLAT_NEET_DASHLARI",
   "name": "Neft Daslari (Oil Rocks)",
-  "category": "offshore_platform",  // offshore_platform | pipeline | port | refinery | renewable ...
+  "category": "offshore_platform",  // platform | terminal | pipeline | port | refinery | renewable
   "subcategory": "...",
   "country": "Azerbaijan",          // Kazakhstan | Azerbaijan | Russia | Iran | Turkmenistan
   "coordinates_lat": 40.0, "coordinates_lon": 50.0,
@@ -296,7 +299,7 @@ Query params (optional): `country`, `category`, `limit` (default 200).
   "status":"success",
   "stats": {
     "incidents":0,"forecast_frames":0,"anomaly_masks":0,"risk_scores":0,
-    "energy_impacts":0,"infrastructure_assets":23,"heatmap_cells":0,
+    "energy_impacts":0,"infrastructure_assets":21,"heatmap_cells":0,
     "weather_records":6,"max_priority_score":0,
     "incidents_by_type": {},
     "total_maintenance_savings_usd":null,
@@ -344,7 +347,7 @@ Atyrau), stored on every refresh, newest first. The list is in `records`:
 built.
 
 #### `GET /api/v1/heatmap/grid` (not available yet)
-Answers `"not_available"` with `"grid_cells": []`.
+Answers `"not_available"` with `"grid_resolution": null` and `"grid_cells": []`.
 
 ---
 
