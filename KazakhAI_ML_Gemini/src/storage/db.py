@@ -336,6 +336,7 @@ class Database:
             conn.execute("DELETE FROM patches WHERE image_id = %s", (name,))
             for patch in found.patches:
                 row = {**asdict(patch), "image_id": name, "outline": Jsonb(patch.outline)}
+                del row["picture"]
                 self._save("patches", list(row), row)
 
     def check_failed(self, image: Dict[str, Any], reason: str, now: datetime) -> bool:

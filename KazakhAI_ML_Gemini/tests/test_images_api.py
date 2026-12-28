@@ -7,6 +7,7 @@ from src.detection.detector import DETECTOR
 from src.images.catalogue import CatalogueImage
 from src.images.files import SavedFile
 from src.images.radar import FetchResult
+from tests_support import PNG
 
 DAY = datetime(2025, 8, 16, tzinfo=timezone.utc)
 NOW = datetime.now(timezone.utc)
@@ -103,7 +104,8 @@ def result(name, scores=()):
                                                                 "no_data": 0.03},
         wind_low_ms=3.1, wind_high_ms=5.2, weather_source="NOAA GFS, run of 2025-08-16 00:00 UTC, hour 3",
         detector="test-1", patches=[PossibleSlick(outline=OUTLINE, centre_lat=42.05, centre_lon=51.05, area_km2=27.8,
-                                                  length_km=26.0, contrast_db=3.5, wind_ms=4.5, score=score)
+                                                  length_km=26.0, contrast_db=3.5, wind_ms=4.5, score=score,
+                                                  picture=PNG)
                                     for score in scores])
 
 @pytest.fixture

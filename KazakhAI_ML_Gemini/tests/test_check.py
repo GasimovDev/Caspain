@@ -67,6 +67,19 @@ def test_dark_line_is_a_possible_slick(stored):
     points = np.array([point for polygon in patch.outline["coordinates"] for point in polygon[0]])
     assert abs(points - [lon, lat]).max() < 0.15          # degrees, longitude first
 
+def test_every_find_has_its_picture(stored):
+    from rasterio.io import MemoryFile
+    stored.db[10 * KM:30 * KM, 10 * KM:11 * KM] -= 5
+    stored.db[10 * KM:20 * KM, 20 * KM:21 * KM] -= 5
+    found = check_image(stored.save())
+    assert len(found.patches) == 2 and found.patches[0].picture != found.patches[1].picture
+    for patch in found.patches:
+        with MemoryFile(patch.picture) as memory, memory.open() as image:
+            colours = image.read()
+        assert colours.shape == (3, 500, 1006)
+        for colour in ((255, 40, 40), (80, 160, 255)):    # itself in red and the other one in blue
+            assert np.all(colours == np.array(colour)[:, None, None], axis=0)[:, 506:].any()
+
 def test_quiet_sea_is_nothing_found(stored):
     found = check_image(stored.save())
     assert (found.result, found.patches) == ("nothing_found", [])
@@ -132,13 +145,17 @@ def test_largest_image_fits_in_the_server(stored):
     """The worker on Railway has 1 GB of memory for everything. The largest box around 33 seconds
     of the watched sea has 47 million points, and a net of dark lines makes one very large patch."""
     tile = np.random.default_rng(1).normal(-18, 1.2, (550, 550))
+    quiet = tile.copy()
     tile[::25], tile[:, ::25] = -24, -24
-    tile = np.round((tile + 60) * 500).astype(np.uint16)
+    tile, quiet = (np.round((part + 60) * 500).astype(np.uint16) for part in (tile, quiet))
     path = stored.folder / "large.tif"
     with rasterio.open(path, "w", driver="GTiff", width=6050, height=7700, count=1, dtype="uint16", crs="EPSG:32639",
                        nodata=0, transform=Affine(40, 0, LEFT - 100_000, 0, -40, TOP + 200_000)) as out:
         for top in range(0, 7700, 550):
-            out.write(np.tile(tile, (1, 11)), 1, window=((top, top + 550), (0, 6050)))
+            row = np.tile(quiet if top < 1100 else tile, (1, 11))
+            if top == 550:           # 100 km long, for a picture of the largest size
+                row[-20:, 1500:4000] -= 3000
+            out.write(row, 1, window=((top, top + 550), (0, 6050)))
     saved = files.save(path, "large.tif")
     script = textwrap.dedent(f"""
         import time
@@ -150,12 +167,12 @@ def test_largest_image_fits_in_the_server(stored):
         squares = np.ones((40, 40), np.float32)
         check.conditions_at = lambda when: Conditions(squares * 6, squares * 0, Affine(0.25, 0, 46, 0, -0.25, 48), "test")
         began = time.monotonic()
-        check.check_image(dict(image_id="A", captured_at=None, file_key="large.tif", file_sha256="{saved.sha256}", valid_share=1))
+        found = check.check_image(dict(image_id="A", captured_at=None, file_key="large.tif", file_sha256="{saved.sha256}", valid_share=1))
         seconds = round(time.monotonic() - began)
         status = dict(line.split(":", 1) for line in open("/proc/self/status"))
-        print(int(status["VmHWM"].split()[0]) // 1024, seconds)
+        print(int(status["VmHWM"].split()[0]) // 1024, seconds, max(patch.length_km for patch in found.patches))
     """)
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=100)
     assert done.returncode == 0, done.stderr
-    megabytes, seconds = map(int, done.stdout.split())
-    assert megabytes < 700 and seconds < 60, done.stdout
+    megabytes, seconds, longest = map(float, done.stdout.split())
+    assert megabytes < 700 and seconds < 60 and longest > 92, done.stdout

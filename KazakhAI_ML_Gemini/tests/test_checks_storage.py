@@ -9,7 +9,7 @@ from src.detection.check import CheckResult, PossibleSlick
 from src.images.files import SavedFile
 from src.images.radar import FetchResult
 from src.storage.db import Database
-from tests_support import store_image
+from tests_support import PNG, store_image
 
 NOW = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
 MINUTE, HOUR = timedelta(minutes=1), timedelta(hours=1)
@@ -20,7 +20,7 @@ def store(db, name, captured=NOW - 3 * HOUR):
 
 def slick(score=70, area_km2=4.5):
     return PossibleSlick(outline=OUTLINE, centre_lat=42.05, centre_lon=51.05, area_km2=area_km2, length_km=9.1,
-                         contrast_db=3.2, wind_ms=4.4, score=score)
+                         contrast_db=3.2, wind_ms=4.4, score=score, picture=PNG)
 
 def outcome(*slicks, result="possible_slicks"):
     return CheckResult(result=result, checkable_share=0.8, left_out={"shore": 0.05, "ice": 0.0, "wind": 0.0,

@@ -9,8 +9,9 @@ from __future__ import annotations
 import hashlib
 import shutil
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterator, List
 
 import rasterio
 from rasterio.errors import RasterioError
@@ -19,6 +20,7 @@ from rasterio.warp import transform, transform_geom
 from src.area.area import CRS, GRID_M, near_shore
 from src.detection.conditions import conditions_at
 from src.detection.detector import DETECTOR, STEP_M, Patch, brightness_of, find_patches
+from src.detection.picture import draw
 from src.images import files
 
 LEAST_CHECKABLE = 0.5       # of the watched sea in the image's outline, to say that nothing was found
@@ -39,6 +41,7 @@ class PossibleSlick:
     contrast_db: float
     wind_ms: float
     score: int
+    picture: bytes              # a PNG for the person who judges it
 
 
 @dataclass(frozen=True)
@@ -60,11 +63,13 @@ def check_image(image: Dict[str, Any]) -> CheckResult:
     try may work.
     """
     conditions = conditions_at(image["captured_at"])
-    vv, bounds, place = _read(image)
-    brightness, sea = brightness_of(vv)
-    del vv                          # 90 MB in the largest images
-    wind_ms, ice_share = conditions.on_grid(bounds, STEP_M)
-    found = find_patches(brightness, sea, near_shore(bounds, STEP_M), wind_ms, ice_share, place)
+    with _opened(image) as file:
+        bounds = tuple(file.bounds)
+        brightness, sea = brightness_of(file.read(1))
+        wind_ms, ice_share = conditions.on_grid(bounds, STEP_M)
+        found = find_patches(brightness, sea, near_shore(bounds, STEP_M), wind_ms, ice_share, file.transform)
+        del brightness, sea, wind_ms, ice_share
+        patches = _on_the_map(file, found.patches)
 
     # The detector counts the sea that has data. Where data is missing, nobody can judge either.
     with_data = image["valid_share"]
@@ -77,11 +82,12 @@ def check_image(image: Dict[str, Any]) -> CheckResult:
     return CheckResult(
         result=result, checkable_share=checkable, left_out={**left_out, "no_data": round(1 - with_data, 3)},
         wind_low_ms=round(found.wind_low_ms, 1), wind_high_ms=round(found.wind_high_ms, 1),
-        weather_source=conditions.source, detector=DETECTOR, patches=[_on_the_map(patch) for patch in found.patches])
+        weather_source=conditions.source, detector=DETECTOR, patches=patches)
 
 
-def _read(image: Dict[str, Any]) -> Any:
-    """The VV channel of the stored file, its bounds and its place on the map."""
+@contextmanager
+def _opened(image: Dict[str, Any]) -> Iterator[rasterio.DatasetReader]:
+    """The stored file as a radar image. It is only used if nothing has changed in it."""
     with tempfile.NamedTemporaryFile(prefix="check-", suffix=".tif") as copy:
         with files.open_file(image["file_key"]) as source:
             shutil.copyfileobj(source, copy)
@@ -92,15 +98,20 @@ def _read(image: Dict[str, Any]) -> Any:
             with rasterio.Env(GDAL_CACHEMAX=GDAL_CACHE_MB), rasterio.open(copy.name) as file:
                 if file.crs != CRS or file.res != (GRID_M, GRID_M) or file.dtypes[0] != "uint16":
                     raise CheckError(f"The stored file is not on the grid of {GRID_M} m.")
-                return file.read(1), tuple(file.bounds), file.transform
+                yield file
         except RasterioError:
             raise CheckError("The stored file cannot be read as a radar image.") from None
 
 
-def _on_the_map(patch: Patch) -> PossibleSlick:
-    (lon,), (lat,) = transform(CRS, "EPSG:4326", [patch.centre[0]], [patch.centre[1]])
-    return PossibleSlick(
-        outline=transform_geom(CRS, "EPSG:4326", patch.outline, precision=5),
-        centre_lat=round(lat, 5), centre_lon=round(lon, 5), area_km2=round(patch.area_km2, 2),
-        length_km=round(patch.length_km, 1), contrast_db=round(patch.contrast_db, 1),
-        wind_ms=round(patch.wind_ms, 1), score=patch.score)
+def _on_the_map(file: rasterio.DatasetReader, patches: List[Patch]) -> List[PossibleSlick]:
+    """The patches in longitude and latitude, each with its picture."""
+    outlines = [transform_geom(CRS, "EPSG:4326", patch.outline, precision=5) for patch in patches]
+    slicks = []
+    for number, (patch, outline) in enumerate(zip(patches, outlines)):
+        (lon,), (lat,) = transform(CRS, "EPSG:4326", [patch.centre[0]], [patch.centre[1]])
+        slicks.append(PossibleSlick(
+            outline=outline, centre_lat=round(lat, 5), centre_lon=round(lon, 5), area_km2=round(patch.area_km2, 2),
+            length_km=round(patch.length_km, 1), contrast_db=round(patch.contrast_db, 1),
+            wind_ms=round(patch.wind_ms, 1), score=patch.score,
+            picture=draw(file, outline, outlines[:number] + outlines[number + 1:])))
+    return slicks
