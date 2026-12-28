@@ -18,7 +18,7 @@ After this step the backend finds, downloads and stores every new Sentinel-1 rad
 
 ## The area we watch
 
-The dark area is about 117,000 km² of sea. It covers the Kazakh waters and a strip 40 km either side of the ferry route from Kuryk to Baku. The straight edges are my simplification and not a legal border.
+The dark area is about 113,000 km² of sea. It covers the Kazakh waters and a strip 40 km either side of the ferry route from Kuryk to Baku. The straight edges are my simplification and not a legal border.
 
 **A limit to know about:** the last 1 km before the coast is left out, because the shoreline moves and land looks like oil on radar. Harbours are therefore not watched.
 
