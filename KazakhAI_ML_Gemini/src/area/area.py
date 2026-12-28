@@ -27,6 +27,7 @@ GRID_M = 40
 MIN_SEA_KM2 = 25.0
 # The outline in the catalogue is rounded, so look a little beyond it.
 MARGIN_M = 2000
+NEAR_SHORE = 2  # in sea_mask.tif: 0 is not watched, 1 is sea, 2 is sea near the shore
 
 Bounds = Tuple[float, float, float, float]  # left, bottom, right, top in metres
 
@@ -45,12 +46,26 @@ def watched_area() -> Dict[str, Any]:
     return json.loads((FOLDER / "watch_area.geojson").read_text(encoding="utf-8"))
 
 
-def sea_mask(bounds: Bounds) -> np.ndarray:
-    """True for each pixel of `bounds` that is watched sea. The first row is the north."""
+def _levels(bounds: Bounds) -> np.ndarray:
     with rasterio.open(FOLDER / "sea_mask.tif") as file:
         window = from_bounds(*bounds, transform=file.transform)
         window = Window(*(round(v) for v in (window.col_off, window.row_off, window.width, window.height)))
-        return file.read(1, window=window, boundless=True, fill_value=0).astype(bool)
+        return file.read(1, window=window, boundless=True, fill_value=0)
+
+
+def sea_mask(bounds: Bounds) -> np.ndarray:
+    """True for each pixel of `bounds` that is watched sea. The first row is the north."""
+    return _levels(bounds) > 0
+
+
+def near_shore(bounds: Bounds, step_m: int) -> np.ndarray:
+    """True for each square of `step_m` where the watched sea is under 3 km from the mainland or
+    a large island. Platforms and small islands do not count, because oil next to them is of
+    interest."""
+    step = step_m // GRID_M
+    zone = _levels(bounds)[::step, ::step] == NEAR_SHORE
+    height, width = int(bounds[3] - bounds[1]) // step_m, int(bounds[2] - bounds[0]) // step_m
+    return zone[:height, :width]
 
 
 def _to_metres(ring: List[List[float]]) -> List[Tuple[float, float]]:

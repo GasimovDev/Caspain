@@ -9,7 +9,10 @@ TILES (about 200 MB) from https://worldcover2021.esa.int/download in one folder:
 
 A pixel is sea if WorldCover says water (class 80), it belongs to the one water body that
 contains SEED, and no land lies within SHORE_M. That last rule also drops harbours, small
-islands and platforms.
+islands and platforms. Sea has the value 1, or 2 where the mainland or a large island is
+within SHORE_ZONE_M. The slick detector leaves that zone out, because the Caspian has fallen
+since 2021 and dry strips look like oil. Next to a platform oil is of interest, so land
+under SMALL_ISLAND_KM2 has no such zone.
 
 Source: © ESA WorldCover project / Contains modified Copernicus Sentinel data (2021)
 processed by ESA WorldCover consortium. Licence CC BY 4.0.
@@ -31,17 +34,21 @@ TILES = ("N39E048", "N39E051", "N42E048", "N42E051", "N45E048", "N45E051")
 CRS = "EPSG:32639"
 GRID_M = 40
 SHORE_M = 1000
+SHORE_ZONE_M = 3000
+SMALL_ISLAND_KM2 = 10.0
 WATER = 80
 SEED = (51.05, 42.50)  # open sea, longitude and latitude
 
 
-def far_from_land(sea: np.ndarray) -> np.ndarray:
-    """Sea pixels with no other surface within SHORE_M, worked out in strips to save memory."""
-    reach, step = SHORE_M // GRID_M + 1, 2000
-    result = np.zeros_like(sea)
-    for top in range(0, sea.shape[0], step):
+def far_from(land: np.ndarray, distance_m: int) -> np.ndarray:
+    """Pixels with no land within the distance, worked out in strips to save memory."""
+    reach, step = distance_m // GRID_M + 1, 2000
+    result = np.zeros_like(land)
+    for top in range(0, land.shape[0], step):
         first = max(0, top - reach)
-        strip = ndimage.distance_transform_edt(sea[first:top + step + reach]) * GRID_M > SHORE_M
+        part = ~land[first:top + step + reach]
+        # Without any land the distances mean nothing.
+        strip = part if part.all() else ndimage.distance_transform_edt(part) * GRID_M > distance_m
         result[top:top + step] = strip[top - first:top - first + step]
     return result
 
@@ -70,16 +77,22 @@ def main(folder: Path) -> None:
     sea = labels == labels[int((top - y) / GRID_M), int((x - left) / GRID_M)]
     del labels, water
     inside = rasterize([shape], out_shape=size, transform=grid, dtype="uint8").astype(bool)
-    mask = far_from_land(sea) & inside
+    mask = (far_from(~sea, SHORE_M) & inside).astype("uint8")
+
+    pieces, count = ndimage.label(~sea)
+    large = np.bincount(pieces.ravel(), minlength=count + 1) * GRID_M ** 2 / 1e6 >= SMALL_ISLAND_KM2
+    large[0] = False
+    mask[(mask == 1) & ~far_from(large[pieces], SHORE_ZONE_M)] = 2
 
     target = AREA / "sea_mask.tif"
     with rasterio.open(target, "w", driver="GTiff", width=size[1], height=size[0], count=1, dtype="uint8",
-                       crs=CRS, transform=grid, nbits=1, compress="deflate", tiled=True) as out:
-        out.write(mask.astype("uint8"), 1)
+                       crs=CRS, transform=grid, nbits=2, compress="deflate", tiled=True) as out:
+        out.write(mask, 1)
         out.update_tags(SOURCE="ESA WorldCover 2021 v200, CC BY 4.0",
                         CREDIT="© ESA WorldCover project / Contains modified Copernicus Sentinel data (2021) "
                                "processed by ESA WorldCover consortium")
-    print(f"{mask.sum() * GRID_M ** 2 / 1e6:,.0f} km2 of sea, {target.stat().st_size / 1000:.0f} kB")
+    print(f"{(mask > 0).sum() * GRID_M ** 2 / 1e6:,.0f} km2 of sea, {(mask == 2).sum() * GRID_M ** 2 / 1e6:,.0f} of it "
+          f"near the shore, {target.stat().st_size / 1000:.0f} kB")
 
 
 if __name__ == "__main__":

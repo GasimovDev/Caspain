@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from rasterio.warp import transform
 
-from src.area.area import GRID_M, sea_mask, sea_part, watched_area
+from src.area.area import GRID_M, near_shore, sea_mask, sea_part, watched_area
 
 SEA = {"10 km off Aktau": (51.03, 43.60), "ferry route": (50.90, 41.90), "Kashagan": (51.90, 46.35),
        "where the northern and middle parts meet": (50.05, 44.61)}
@@ -60,3 +60,27 @@ def test_long_edges_follow_the_parallel():
     # In metres the 43rd parallel is a curve. A straight line would cut off 4 km of sea at 51 E.
     (_,), (y,) = transform("EPSG:4326", "EPSG:32639", [51.0], [43.0])
     assert abs(sea_part(box(48, 43, 54, 43.5)).bounds[1] - (y - 2000)) < 200
+
+
+def shore_at(lon, lat):
+    """Whether the zone covers a place, and the zone within 4 km of it."""
+    (x,), (y,) = transform("EPSG:4326", "EPSG:32639", [lon], [lat])
+    left, bottom = round(x / 80) * 80 - 4000, round(y / 80) * 80 - 4000
+    zone = near_shore((left, bottom, left + 8000, bottom + 8000), 80)
+    assert zone.shape == (100, 100) and zone.dtype == bool
+    return zone[50, 50], zone
+
+
+def test_sea_near_the_shore_is_marked():
+    # On this parallel the shore of Aktau is at 51.139 E. A degree is 81 km.
+    assert shore_at(51.120, 43.65)[0] and shore_at(51.105, 43.65)[0] and not shore_at(51.095, 43.65)[0]
+
+
+@pytest.mark.parametrize("place", [(50.088, 40.098), (52.609, 45.989), (50.90, 41.90), (49.02, 45.20)],
+                         ids=["platform", "small island", "edge of the ferry route", "western edge"])
+def test_platforms_and_edges_in_open_sea_are_not_a_shore(place):
+    assert not shore_at(*place)[1].any()
+
+
+def test_the_shore_zone_covers_an_image_with_an_odd_number_of_pixels():
+    assert near_shore((500000, 4700000, 500000 + 41 * 40, 4700000 + 31 * 40), 80).shape == (15, 20)
