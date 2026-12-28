@@ -11,13 +11,17 @@ import logging
 import os
 import threading
 from contextlib import contextmanager
+from dataclasses import fields
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
+
+from src.images.catalogue import CatalogueImage
 
 logger = logging.getLogger("Storage")
 
@@ -187,6 +191,17 @@ class Database:
             "wind_direction_deg", "rainfall_mm", "air_temp_c", "sea_surface_temp_c", "source",
         ), reading)
 
+    def add_images(self, images: Sequence[CatalogueImage]) -> int:
+        """Lists images that are not listed yet, to be downloaded. Returns how many were new."""
+        columns = [field.name for field in fields(CatalogueImage)]
+        query = (f"INSERT INTO images ({', '.join(columns)}) VALUES ({', '.join(['%s'] * len(columns))}) "
+                 "ON CONFLICT (image_id) DO NOTHING")
+        with self.transaction() as conn:
+            return sum(
+                conn.execute(query, [Jsonb(value) if isinstance(value, dict) else value
+                                     for value in (getattr(image, c) for c in columns)]).rowcount
+                for image in images)
+
     # ------------------------------------------------------------------- read
     def all_incidents(self) -> List[Dict[str, Any]]:
         return self._all("SELECT * FROM incidents ORDER BY priority_score DESC NULLS LAST, "
@@ -211,6 +226,9 @@ class Database:
     def weather(self, limit: int) -> List[Dict[str, Any]]:
         return self._all("SELECT * FROM weather_history ORDER BY observed_at DESC, record_id "
                          "LIMIT %s", (limit,))
+
+    def image(self, image_id: str) -> Optional[Dict[str, Any]]:
+        return self._one("SELECT * FROM images WHERE image_id = %s", (image_id,))
 
     def stats(self) -> Dict[str, Any]:
         counts = self._one(
