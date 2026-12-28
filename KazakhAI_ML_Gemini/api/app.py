@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 from typing import Dict, Any, Optional
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -23,6 +23,7 @@ for p in (str(project_root), str(project_root / "src")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from api.auth import require_admin_key  # noqa: E402
 from api.responses import not_available  # noqa: E402
 from src.pipeline.scheduler import DEFAULT_INTERVAL_SECONDS as DEFAULT_REFRESH_INTERVAL_SECONDS  # noqa: E402
 
@@ -383,7 +384,8 @@ def weather_history(limit: int = Query(default=100, ge=1, le=1000)) -> Dict[str,
 # ===========================================================================
 # Admin / integration endpoints
 # ===========================================================================
-@app.post("/api/v1/admin/refresh", summary="Recompute all analysis stages & refresh DB cache")
+@app.post("/api/v1/admin/refresh", summary="Recompute risk scores and collect weather",
+          dependencies=[Depends(require_admin_key)])
 def admin_refresh(body: Optional[RefreshRequest] = None) -> Dict[str, Any]:
     try:
         if body is not None and not body.recompute_weather:
@@ -394,7 +396,8 @@ def admin_refresh(body: Optional[RefreshRequest] = None) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Refresh failed: {exc}")
 
 
-@app.post("/api/v1/admin/weather", summary="Trigger a live weather/rainfall ingestion pass")
+@app.post("/api/v1/admin/weather", summary="Trigger a live weather/rainfall ingestion pass",
+          dependencies=[Depends(require_admin_key)])
 def admin_weather(_: Optional[RefreshRequest] = None) -> Dict[str, Any]:
     from src.ingestion.weather_ingest import ingest_weather
     return ingest_weather(_get_db())
