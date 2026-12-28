@@ -47,3 +47,24 @@ def test_no_demo_ids_left_in_code():
     root = Path(__file__).resolve().parent.parent
     code = "".join(p.read_text(encoding="utf-8") for d in ("api", "src") for p in (root / d).rglob("*.py"))
     assert "SPILL_2026" not in code and "OBS_2026" not in code
+
+
+def test_health_reports_the_real_scheduler_state(client):
+    import api.app as app_module
+    assert client.get("/api/v1/health").json()["background_scheduler"]["status"] == "active"
+    app_module._scheduler.stop()
+    assert client.get("/api/v1/health").json()["background_scheduler"]["status"] == "stopped"
+
+
+def test_scheduler_starts_even_if_the_first_refresh_fails(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import api.app as app_module
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "x.db"))
+    monkeypatch.setattr(app_module, "_db", None)
+
+    def broken():
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(app_module, "_run_refresh", broken)
+    with TestClient(app_module.app) as c:
+        assert c.get("/api/v1/health").json()["background_scheduler"]["status"] == "active"

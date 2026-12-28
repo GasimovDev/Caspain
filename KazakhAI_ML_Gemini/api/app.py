@@ -33,6 +33,7 @@ logger = logging.getLogger("LogicAPI_Server")
 # SQLite data-store bootstrap & analysis engines (imported lazily below)
 # --------------------------------------------------------------------------
 _db = None
+_scheduler = None
 _db_lock = threading.Lock()
 
 def _get_db():
@@ -55,7 +56,7 @@ def _run_refresh_with_weather() -> Dict[str, Any]:
     from src.ingestion.weather_ingest import ingest_weather
     result = _run_refresh()
     try:
-        weather = ingest_weather(_get_db(), live=True)
+        weather = ingest_weather(_get_db())
         result["weather"] = weather
     except Exception as exc:  # never let weather failure break the refresh cycle
         logger.warning(f"Weather ingestion skipped ({exc}).")
@@ -66,21 +67,20 @@ def _run_refresh_with_weather() -> Dict[str, Any]:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Logic API starting - bootstrapping SQLite operational store...")
-    scheduler = None
+    global _scheduler
     try:
-        _run_refresh_with_weather()
+        _run_refresh()
         logger.info("SQLite operational store ready.")
-        # Background automation: periodically repeat the refresh.
-        from src.pipeline.scheduler import CaspianScheduler
-        scheduler = CaspianScheduler(_get_db(),
-                                     refresh_fn=lambda: _run_refresh_with_weather())
-        scheduler.start()
-    except Exception as exc:  # never block server boot on data issues in a demo
-        logger.warning(f"Startup refresh skipped ({exc}). Some gaps may be empty.")
+    except Exception as exc:  # the scheduler tries again right away
+        logger.error(f"Startup refresh failed: {exc}")
+    # The first pass runs immediately and collects the weather, so a slow weather
+    # service never delays the server start.
+    from src.pipeline.scheduler import CaspianScheduler
+    _scheduler = CaspianScheduler(_get_db(), refresh_fn=lambda: _run_refresh_with_weather())
+    _scheduler.start()
     yield
-    if scheduler is not None:
-        scheduler.stop()
-        logger.info("Background scheduler stopped.")
+    _scheduler.stop()
+    logger.info("Background scheduler stopped.")
     if _db is not None:
         _db.close()
         logger.info("Logic API shutting down - database closed.")
@@ -143,7 +143,7 @@ def check_health() -> Dict[str, Any]:
         },
         "database_counts": db.stats(),
         "background_scheduler": {
-            "status": "active",
+            "status": "active" if _scheduler and _scheduler.is_running() else "stopped",
             "interval_seconds": DEFAULT_REFRESH_INTERVAL_SECONDS,
             "endpoint": "POST /api/v1/admin/refresh",
         },
@@ -397,7 +397,7 @@ def admin_refresh(body: Optional[RefreshRequest] = None) -> Dict[str, Any]:
 @app.post("/api/v1/admin/weather", summary="Trigger a live weather/rainfall ingestion pass")
 def admin_weather(_: Optional[RefreshRequest] = None) -> Dict[str, Any]:
     from src.ingestion.weather_ingest import ingest_weather
-    return ingest_weather(_get_db(), live=True)
+    return ingest_weather(_get_db())
 
 
 @app.get("/api/v1/forecast/trajectory/{incident_id}", summary="Drift animation for one incident")

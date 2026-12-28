@@ -209,6 +209,7 @@ CREATE TABLE IF NOT EXISTS weather_history (
     wind_speed_ms REAL,
     wind_direction_deg REAL,
     rainfall_mm REAL,
+    air_temp_c REAL,
     sea_surface_temp_c REAL,
     source TEXT
 );
@@ -247,8 +248,16 @@ class CaspianDatabase:
             raw_conn.execute("PRAGMA foreign_keys = ON;")
             raw_conn.execute("PRAGMA journal_mode = WAL;")
             raw_conn.executescript(SCHEMA_SQL)
+            self._add_missing_columns(raw_conn)
             raw_conn.commit()
         logger.info(f"Connected to SQLite operational database: {self.db_path}")
+
+    @staticmethod
+    def _add_missing_columns(raw_conn: sqlite3.Connection) -> None:
+        """Brings databases created by older versions up to the current columns."""
+        columns = {row[1] for row in raw_conn.execute("PRAGMA table_info(weather_history)")}
+        if "air_temp_c" not in columns:
+            raw_conn.execute("ALTER TABLE weather_history ADD COLUMN air_temp_c REAL")
 
     @contextmanager
     def locked(self) -> Iterator[None]:
@@ -414,9 +423,11 @@ class CaspianDatabase:
     def insert_weather(self, w: Dict[str, Any]) -> None:
         self.conn.execute(
             "INSERT INTO weather_history (observed_at, coordinates_lat, coordinates_lon, wind_speed_ms, "
-            "wind_direction_deg, rainfall_mm, sea_surface_temp_c, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "wind_direction_deg, rainfall_mm, air_temp_c, sea_surface_temp_c, source) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (w.get("observed_at"), w.get("coordinates_lat"), w.get("coordinates_lon"), w.get("wind_speed_ms"),
-             w.get("wind_direction_deg"), w.get("rainfall_mm"), w.get("sea_surface_temp_c"), w.get("source")),
+             w.get("wind_direction_deg"), w.get("rainfall_mm"), w.get("air_temp_c"),
+             w.get("sea_surface_temp_c"), w.get("source")),
         )
 
     # ------------------------------------------------------------------ read
