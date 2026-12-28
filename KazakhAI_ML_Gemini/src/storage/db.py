@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, fields
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
@@ -22,12 +22,10 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from src.detection.check import CheckResult
 from src.images.catalogue import CatalogueImage
 from src.images.files import SavedFile
 from src.images.radar import FetchResult
-
-if TYPE_CHECKING:  # the API uses this file too and does not need the detector's libraries
-    from src.detection.check import CheckResult
 
 logger = logging.getLogger("Storage")
 
@@ -411,18 +409,33 @@ class Database:
         return self._all("SELECT * FROM weather_history ORDER BY observed_at DESC, record_id "
                          "LIMIT %s", (limit,))
 
+    # An image with its check. Only a finished check has a result, so that numbers of an
+    # earlier one are never taken for those of a check that waits again.
+    _IMAGES = """
+        SELECT images.*, c.state AS check_state, c.last_error AS check_error, r.result, r.checkable_share, r.left_out,
+               r.wind_low_ms, r.wind_high_ms, r.weather_source, r.detector, r.checked_at, r.possible_slick_count
+        FROM images
+        LEFT JOIN image_checks c USING (image_id)
+        LEFT JOIN (SELECT *, (SELECT count(*) FROM patches WHERE patches.image_id = image_checks.image_id)
+                          AS possible_slick_count
+                   FROM image_checks WHERE state = 'done') r USING (image_id)"""
+
     def image(self, image_id: str) -> Optional[Dict[str, Any]]:
-        return self._one("SELECT * FROM images WHERE image_id = %s", (image_id,))
+        return self._one(f"{self._IMAGES} WHERE image_id = %s", (image_id,))
 
     def images(self, status: Optional[str], start: Optional[datetime], end: Optional[datetime],
-               limit: int) -> List[Dict[str, Any]]:
-        """Images by capture time, newest first. A filter that is None is not applied."""
+               limit: int, result: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Images by capture time, newest first. A filter that is None is not applied.
+
+        `result` is one of a finished check, or "failed" for checks that were given up.
+        """
         conditions, params = ["TRUE"], []
-        for condition, value in (("status = %s", status), ("captured_at >= %s", start), ("captured_at < %s", end)):
+        for condition, value in (("status = %s", status), ("captured_at >= %s", start), ("captured_at < %s", end),
+                                 ("CASE c.state WHEN 'failed' THEN 'failed' ELSE r.result END = %s", result)):
             if value is not None:
                 conditions.append(condition)
                 params.append(value)
-        return self._all(f"SELECT * FROM images WHERE {' AND '.join(conditions)} "
+        return self._all(f"{self._IMAGES} WHERE {' AND '.join(conditions)} "
                          "ORDER BY captured_at DESC, image_id LIMIT %s", [*params, limit])
 
     def last_stored_image(self) -> Optional[Dict[str, Any]]:
@@ -441,6 +454,11 @@ class Database:
             "(SELECT count(*) FROM infrastructure) AS infrastructure_assets, "
             "(SELECT count(*) FROM weather_history) AS weather_records, "
             "(SELECT count(*) FROM images WHERE status = 'stored') AS radar_images, "
+            "(SELECT count(*) FROM image_checks WHERE state = 'done') AS images_checked, "
+            "(SELECT count(*) FROM image_checks WHERE state IN ('waiting', 'checking')) AS checks_waiting, "
+            "(SELECT count(*) FROM image_checks WHERE state = 'failed') AS checks_failed, "
+            "(SELECT count(*) FROM patches JOIN image_checks USING (image_id) WHERE state = 'done') "
+            "AS possible_slicks, "
             "(SELECT coalesce(max(priority_score), 0) FROM incidents) AS max_priority_score")
         by_type = self._all("SELECT pollution_type, count(*) AS count FROM incidents GROUP BY pollution_type")
         return {

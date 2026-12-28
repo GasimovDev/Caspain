@@ -2,6 +2,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from src.detection.check import CheckResult, PossibleSlick
+from src.detection.detector import DETECTOR
 from src.images.catalogue import CatalogueImage
 from src.images.files import SavedFile
 from src.images.radar import FetchResult
@@ -59,7 +61,7 @@ def test_stored_image(images):
     assert body["status"] == "success"
     image = body["image"]
     assert set(image) == {"image_id", "platform", "captured_at", "published_at", "stored_at", "status", "reason",
-                          "sea_area_km2", "valid_share", "checked_for_oil"}
+                          "sea_area_km2", "valid_share", "checked_for_oil", "check"}
     assert datetime.fromisoformat(image["captured_at"]) == DAY
     assert datetime.fromisoformat(image["stored_at"]) == NOW
     assert (image["status"], image["reason"], image["valid_share"]) == ("stored", None, 0.97)
@@ -92,6 +94,120 @@ def test_health_before_the_first_image(client):
 
 def test_stats_count_stored_images(images):
     assert images.get("/api/v1/stats").json()["stats"]["radar_images"] == 1
+
+OUTLINE = {"type": "MultiPolygon", "coordinates": [[[[51.0, 42.0], [51.1, 42.0], [51.1, 42.1], [51.0, 42.0]]]]}
+
+def result(name, scores=()):
+    return CheckResult(
+        result=name, checkable_share=0.56, left_out={"shore": 0.02, "ice": 0.0, "wind": 0.0, "calm_water": 0.42},
+        wind_low_ms=3.1, wind_high_ms=5.2, weather_source="NOAA GFS, run of 2025-08-16 00:00 UTC, hour 3",
+        detector="test-1", patches=[PossibleSlick(outline=OUTLINE, centre_lat=42.05, centre_lon=51.05, area_km2=27.8,
+                                                  length_km=26.0, contrast_db=3.5, wind_ms=4.5, score=score)
+                                    for score in scores])
+
+@pytest.fixture
+def checked(client, db):
+    """Stored images a day apart: with patches, empty, hard to judge, given up, and still waiting."""
+    from tests_support import store_image
+    for day, name in enumerate(("SLICKS", "NOTHING", "UNSURE", "BROKEN", "NEW")):
+        store_image(db, name, DAY + timedelta(days=day))
+        if name == "BROKEN":
+            for hours in (0, 1, 3):
+                db.check_failed(db.claim_check(NOW + timedelta(hours=hours)), "The stored file has changed.", NOW)
+        elif name != "NEW":
+            found = {"SLICKS": result("possible_slicks", (40, 89)), "NOTHING": result("nothing_found"),
+                     "UNSURE": result("not_reliable")}[name]
+            db.check_done(db.claim_check(NOW), found, NOW)
+    return client
+
+def get(client, name):
+    return client.get(f"/api/v1/images/{name}").json()
+
+def test_image_with_possible_slicks(checked):
+    body = get(checked, "SLICKS")
+    assert body["image"]["checked_for_oil"] is True
+    check = body["image"]["check"]
+    assert datetime.fromisoformat(check.pop("checked_at")) == NOW
+    assert check == {
+        "state": "done", "result": "possible_slicks", "reason": None, "possible_slick_count": 2,
+        "checkable_share": 0.56, "left_out": {"shore": 0.02, "ice": 0.0, "wind": 0.0, "calm_water": 0.42},
+        "wind_low_ms": 3.1, "wind_high_ms": 5.2, "weather_source": "NOAA GFS, run of 2025-08-16 00:00 UTC, hour 3",
+        "detector": "test-1"}
+    first, second = body["possible_slicks"]
+    assert (first["score"], second["score"]) == (89, 40) and isinstance(first.pop("patch_id"), int)
+    assert first == {"outline": OUTLINE, "centre_lat": 42.05, "centre_lon": 51.05, "area_km2": 27.8, "length_km": 26.0,
+                     "contrast_db": 3.5, "wind_ms": 4.5, "score": 89}
+
+@pytest.mark.parametrize("name,expected", [("NOTHING", "nothing_found"), ("UNSURE", "not_reliable")])
+def test_image_without_possible_slicks(checked, name, expected):
+    body = get(checked, name)
+    assert body["image"]["checked_for_oil"] is True and body["possible_slicks"] == []
+    check = body["image"]["check"]
+    assert (check["state"], check["result"], check["possible_slick_count"]) == ("done", expected, 0)
+
+def test_check_that_was_given_up_says_why(checked):
+    body = get(checked, "BROKEN")
+    assert body["image"]["checked_for_oil"] is False and body["possible_slicks"] is None
+    assert body["image"]["reason"] is None               # the download went well
+    check = body["image"]["check"]
+    assert (check["state"], check["result"], check["reason"]) == ("failed", "failed", "The stored file has changed.")
+    assert check["possible_slick_count"] is None and check["checkable_share"] is None
+
+def test_image_that_was_not_checked_yet(checked):
+    body = get(checked, "NEW")
+    assert body["image"]["checked_for_oil"] is False and body["possible_slicks"] is None
+    check = body["image"]["check"]
+    assert check.pop("state") == "waiting" and set(check.values()) == {None}
+
+def test_image_that_is_not_stored_has_no_check(images):
+    body = get(images, "WAITING")
+    assert body["image"]["check"] is None and body["possible_slicks"] is None
+
+def test_list_tells_the_same_as_one_image(checked):
+    listed = checked.get("/api/v1/images").json()["images"]
+    assert len(listed) == 5 and all(image == get(checked, image["image_id"])["image"] for image in listed)
+
+@pytest.mark.parametrize("query,expected", [
+    ("result=possible_slicks", ["SLICKS"]), ("result=nothing_found", ["NOTHING"]), ("result=not_reliable", ["UNSURE"]),
+    ("result=failed", ["BROKEN"]), ("result=nothing_found&to=2025-08-17", []),
+    ("result=failed&status=stored", ["BROKEN"]), ("status=failed", [])])
+def test_filter_by_result(checked, query, expected):
+    assert names(checked.get(f"/api/v1/images?{query}")) == expected
+
+def test_result_of_an_image_that_waits_again_is_not_shown(checked, db):
+    db._run("UPDATE image_checks SET state = 'waiting' WHERE image_id = 'SLICKS'")
+    body = get(checked, "SLICKS")
+    assert body["image"]["checked_for_oil"] is False and body["possible_slicks"] is None
+    assert body["image"]["check"]["result"] is None and names(checked.get("/api/v1/images?result=possible_slicks")) == []
+    assert checked.get("/api/v1/stats").json()["stats"]["possible_slicks"] == 0
+
+def test_unknown_result_is_refused(images):
+    assert images.get("/api/v1/images?result=clean").status_code == 422
+
+def test_segment_answers_with_the_stored_result(checked):
+    answer = checked.post("/api/v1/detect/segment", json={"scene_id": "SLICKS"})
+    assert answer.status_code == 200 and answer.json() == get(checked, "SLICKS")
+    assert checked.post("/api/v1/detect/segment", json={"scene_id": "NOTHING"}).json()["possible_slicks"] == []
+
+@pytest.mark.parametrize("name", ["NEW", "BROKEN", "UNKNOWN"])
+def test_segment_has_nothing_for_an_unchecked_image(checked, name):
+    answer = checked.post("/api/v1/detect/segment", json={"scene_id": name})
+    assert answer.status_code == 404 and answer.json()["detail"] == f"Image {name} has not been checked."
+
+def test_health_and_stats_count_the_checks(checked):
+    stats = checked.get("/api/v1/stats").json()["stats"]
+    assert (stats["images_checked"], stats["checks_waiting"], stats["checks_failed"], stats["possible_slicks"]) == (3, 1, 1, 2)
+    health = checked.get("/api/v1/health").json()
+    assert health["database_counts"] == stats and health["active_models"]["slick_detection"] == DETECTOR
+
+def test_possible_slick_is_no_incident(checked):
+    assert checked.get("/api/v1/incidents").json()["incidents"] == []
+    assert checked.get("/api/v1/stats").json()["stats"]["incidents"] == 0
+
+def test_no_answer_calls_the_sea_clean(checked):
+    pages = ["images", "health", "stats", "incidents", "timeline", *(f"images/{n}" for n in ("NOTHING", "UNSURE", "NEW"))]
+    text = "".join(checked.get(f"/api/v1/{page}").text for page in pages).replace("cleanup_priority", "")
+    assert "clean" not in text.lower()
 
 def test_inner_details_stay_inside(images, database_url):
     pages = ["/api/v1/images", "/api/v1/images/STORED", "/api/v1/health", "/api/v1/stats", "/api/v1"]
