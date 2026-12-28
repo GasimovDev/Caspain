@@ -3,24 +3,25 @@
 Backend for finding oil slicks in the Caspian Sea on satellite radar, letting a person confirm
 them, forecasting where they drift and ranking what to clean up first.
 
-**Current state (3.2.0): first detector.** A worker looks for new Sentinel-1 radar images of the watched part of
-the sea every 30 minutes, stores them, and outlines dark patches that could be oil. The API calls them possible
-slicks, because nobody has confirmed them. Until a person can do that, the incident list is empty, and paused
-panels answer `not_available`. The hackathon demo version is kept as the first commit, [`7ce7362`](https://github.com/GasimovDev/Caspain/tree/7ce73623a7729f465c8324a03fce98d3d988d28d).
+**Current state (3.3.0): a person decides.** A worker looks for new Sentinel-1 radar images of the watched part of
+the sea every 30 minutes, stores them, and outlines dark patches that could be oil. A person looks at the picture of
+each one and answers oil, not oil or unsure. Only "oil" makes an incident. Drift forecasts and the cleanup ranking come
+next, and paused panels answer `not_available`. The hackathon demo version is kept as the first commit, [`7ce7362`](https://github.com/GasimovDev/Caspain/tree/7ce73623a7729f465c8324a03fce98d3d988d28d).
 This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://github.com/Riad374-code/kazakh_backend).
 
 - What we are building and why: [`docs/superpowers/specs/2026-12-28-caspian-backend-design.md`](docs/superpowers/specs/2026-12-28-caspian-backend-design.md)
 - How step 1 was built: [`docs/superpowers/plans/2026-12-28-clean-start.md`](docs/superpowers/plans/2026-12-28-clean-start.md)
 - How step 2 was built: [`docs/superpowers/plans/2026-12-28-step-2-real-images.md`](docs/superpowers/plans/2026-12-28-step-2-real-images.md)
 - How step 3 was built, and how well the detector works: [`docs/superpowers/plans/2026-12-28-step-3-first-detector.md`](docs/superpowers/plans/2026-12-28-step-3-first-detector.md)
+- How step 4 was built: [`docs/superpowers/plans/2026-12-28-step-4-human-check.md`](docs/superpowers/plans/2026-12-28-step-4-human-check.md)
 - How to put it online: [`docs/deploy-railway.md`](docs/deploy-railway.md)
 - API contract for the frontend team: [`frontend_integ.md`](frontend_integ.md)
 
 ```
 .
 ├── KazakhAI_ML_Gemini/   → the server that is deployed: two programs, one image
-│   ├── api/              → the API (FastAPI): addresses, admin key check, shared responses
-│   ├── src/              → the worker, images, watched area, detector, storage, weather, risk, drift and priority engines
+│   ├── api/              → the API (FastAPI): addresses, key checks, shared responses
+│   ├── src/              → the worker, images, watched area, detector, review rules, storage, weather, risk, drift and priority engines
 │   ├── tests/            → automatic tests
 │   └── tools/            → scripts that are run by hand, such as the one that built the sea mask
 ├── pipeline/             → command line tool that downloads and prepares satellite data
@@ -52,6 +53,18 @@ step 3 has all the numbers. To look at a result yourself, with the settings of t
 ```bash
 python tools/draw_check.py <image id> <folder>    # in KazakhAI_ML_Gemini/, draws the outlines on the radar image
 ```
+
+## How a possible slick becomes an incident
+
+- The worker draws a picture of every find and stores both together. Nobody can judge a find without a picture.
+- A reviewer answers with a key of their own. The latest answer counts, and every answer is kept with its name and time.
+- "Oil" makes an incident, or adds a piece to one from the same pass of the satellite. The incident is built from its
+  pieces after every answer, so a correction changes it, and without any piece it is `withdrawn`.
+- Values that nobody measured, such as toxicity or priority, are `null`.
+
+"Confirmed" means that a person judged the radar image, not that the water was sampled. The rules are in
+[`src/review.py`](KazakhAI_ML_Gemini/src/review.py), and [step 8 of the hosting guide](docs/deploy-railway.md#8-let-people-judge-the-finds) explains how
+to set up reviewers.
 
 ## Two programs
 
@@ -93,6 +106,7 @@ it, new images are listed as `waiting`.
 
 - Health check: `http://localhost:8000/api/v1/health`
 - Radar images: `http://localhost:8000/api/v1/images`
+- Finds that wait for a person: `http://localhost:8000/api/v1/candidates`
 - All addresses: `http://localhost:8000/api/v1`
 - Interactive docs: `http://localhost:8000/docs`
 

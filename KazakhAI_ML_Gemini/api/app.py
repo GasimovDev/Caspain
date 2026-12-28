@@ -186,7 +186,9 @@ class SegmentRequest(BaseModel):
 class ReviewRequest(BaseModel):
     """What a person says about one find."""
 
-    model_config = ConfigDict(extra="forbid")  # a misspelled name must not be passed over in silence
+    model_config = ConfigDict(
+        extra="forbid",  # a misspelled name must not be passed over in silence
+        json_schema_extra={"examples": [{"answer": "unsure", "note": "What you saw"}]})
 
     answer: Literal["oil", "not_oil", "unsure"] = Field(
         description="Your judgement. It counts until somebody gives a new one.")

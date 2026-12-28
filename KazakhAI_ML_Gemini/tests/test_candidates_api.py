@@ -182,6 +182,8 @@ def test_docs_ask_for_the_key(client):
     assert paths["components"]["securitySchemes"]["Reviewer key"]["name"] == "X-API-Key"
     assert paths["paths"]["/api/v1/candidates/{patch_id}/review"]["post"]["security"] == [{"Reviewer key": []}]
     assert "security" not in paths["paths"]["/api/v1/candidates"]["get"]
+    (example,) = paths["components"]["schemas"]["ReviewRequest"]["examples"]     # what /docs fills in
+    assert set(example) == {"answer", "note"}
 
 def test_start_says_why_nobody_can_answer(client, monkeypatch, caplog, database_url):
     import api.app as app_module

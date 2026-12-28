@@ -4,7 +4,7 @@ The backend is four parts in one Railway project:
 
 | Part | What it is |
 | :--- | :--- |
-| Database | Railway's PostgreSQL. Holds everything except the image files. |
+| Database | Railway's PostgreSQL. Holds everything except the radar images: also the pictures of the finds, about 50 MB a month. |
 | Bucket | Railway's file storage. Holds the radar images, at most 4.4 GB more each month. |
 | `api` | A service built from this repo. Answers the frontend. |
 | `worker` | A second service from the same repo with another start command. Fetches images and weather, and looks for possible slicks. |
@@ -98,6 +98,7 @@ Press **Deploy**, wait a few minutes and open `https://<your address>/api/v1/hea
 | `images.failed` | 0 | These images were tried five times and given up. `/api/v1/images?status=failed` says why. Step 7 tries them again. |
 | `database_counts.checks_waiting` | Goes down to 0 | The search for possible slicks waits for the wind, which comes a few hours after the image at the latest. `/api/v1/images` gives the reason for each image. |
 | `database_counts.checks_failed` | 0 | These images could not be looked through. `/api/v1/images?result=failed` says why. Step 7 tries them again. |
+| `reviewing.status` | `ready` after step 8 | The `api` log says what is wrong with `REVIEWER_KEYS`. |
 | `database_counts.weather_records` | Above 0 | The weather service cannot be reached. Read the worker's logs. |
 
 `images.last_error` keeps the latest problem even after it is solved, so look at its time.
@@ -126,6 +127,48 @@ railway ssh --service worker -- python -m src.worker --from 2025-08-16 --to 2025
 ```
 
 It uses the same monthly quota as the new images.
+
+## 8. Let people judge the finds
+
+Every find waits for a person. Only when somebody calls it oil does it become an incident.
+
+**Give each reviewer a key**
+
+1. Choose a short work name for each person, such as `reviewer-1`. It is public in every incident that this person
+   confirms, so it should not be a real name unless they want that.
+2. Make a key for each person with a password manager: at least 20 English letters and digits, a different one for
+   each, and none of them the admin key.
+3. Open the service `api`, then **Variables**, and add `REVIEWER_KEYS`. Write each name, a colon and the key, with a
+   comma between two people:
+
+   ```
+   reviewer-1:FirstLongKeyFirstLongKey,reviewer-2:SecondLongKeySecondLongKey
+   ```
+
+4. Press **Deploy**. After about a minute, `reviewing.status` in `/api/v1/health` is `ready`. If it is `not_set_up`, the
+   log of `api` says what is wrong, for example `Part 2 has a key that is shorter than 20 characters`.
+5. Send each person their own key in a private way, not in a group chat.
+
+To take a key away, delete that part from the setting and deploy again. The answers given with it stay.
+
+**How a reviewer answers, until there is a screen for it**
+
+1. Open `https://<your address>/api/v1/candidates` for the list. Note the `patch_id` of a find.
+2. Open `https://<your address>/api/v1/candidates/<patch_id>/image`. On the left is the radar image, on the right the
+   same with the find in red and others in blue. The yellow bar is 10 km long.
+3. Open `https://<your address>/docs`, press **Authorize**, paste your key and press **Authorize** again.
+4. Open `POST /api/v1/candidates/{patch_id}/review`, press **Try it out**, enter the number, and keep only the lines
+   you need in the body, for example `{"answer": "not_oil"}`. Then press **Execute**.
+
+| Answer | When |
+| :--- | :--- |
+| `oil` | A clear dark shape with sharp edges: a line behind a ship, or a spot that starts at a platform |
+| `not_oil` | Calm water near the shore, wind stripes, waves, ice, or a stripe across the whole image |
+| `unsure` | You cannot tell, or the find lies at the edge of the image and most of it is missing |
+
+If a slick has several pieces, answer the first one, copy the `incident_id` from the reply, and send it with the
+others: `{"answer": "oil", "incident_id": "SLICK-20261228-17"}`. A wrong answer is no problem: answer again, and the
+new one counts.
 
 ## What it costs
 

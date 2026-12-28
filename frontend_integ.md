@@ -563,7 +563,19 @@ does not mean that the sea is clean.
 ### 3.10 Finds that people judge
 
 A find is a possible slick of 3.9 with its picture. `patch_id` is its number, in both places. Until a person has
-answered, please do not call it oil.
+answered, please do not call it oil. After that, "confirmed" means that a person judged the radar image. Nobody has
+taken a sample of the water, so please write "Confirmed on radar" and not "Proven".
+
+A screen for reviewers needs these calls, in this order:
+
+1. The reviewer types their key. Keep it only in the memory of the page, never in your code or in an address.
+2. `GET /candidates` for the list. `GET /candidates?state=unsure` is a second list, for the other reviewer.
+3. `GET /candidates/{patch_id}` and its `/image` for the find that is open. If something in `nearby` has the `state`
+   `oil`, ask whether this find is another piece of that slick, and send its `incident_id`.
+4. `POST /candidates/{patch_id}/review` for the answer.
+5. `GET /candidates/{patch_id}/reviews` shows what was answered before, with the notes.
+
+Until there is such a screen, reviewers use `<base>/docs`, see step 8 of [`docs/deploy-railway.md`](docs/deploy-railway.md).
 
 #### `GET /api/v1/candidates`
 **Purpose:** the finds that wait for an answer. The newest image comes first, and in it the highest score.

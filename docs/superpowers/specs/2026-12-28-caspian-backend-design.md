@@ -80,8 +80,8 @@ Every current address keeps working, but some answers change. This updates the a
 **New addresses**
 
 - `GET /images`: every radar image checked and its result, including “not reliable” and “failed”.
-- `GET /candidates` and `GET /candidates/{id}/image`: patches waiting for a person, with the radar picture.
-- `POST /candidates/{id}/review`: oil, not oil or unsure, with a note. Needs a reviewer key.
+- `GET /candidates`, `GET /candidates/{id}` and `GET /candidates/{id}/image`: patches waiting for a person, with the radar picture.
+- `POST /candidates/{id}/review`: oil, not oil or unsure, with a note. Needs a reviewer key, and so does `GET /candidates/{id}/reviews`, which lists all answers.
 
 Reviewing needs one simple screen from the frontend team. Until it exists, reviewers can use the API’s built-in docs page.
 
