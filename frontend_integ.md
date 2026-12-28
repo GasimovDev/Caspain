@@ -5,6 +5,19 @@ the shape of its answer.
 
 ---
 
+## What changed in 3.1.0
+
+The backend now collects real radar images of the sea. **Nothing was removed or renamed**, so a frontend that works
+with 3.0.0 keeps working. No oil is searched for yet: `checked_for_oil` is `false` on every image.
+
+| Address | What is new |
+| :--- | :--- |
+| `/images`, `/images/{image_id}` | New. The radar images and the state of each one, see 3.9 |
+| `/health` | New part `images`. `background_scheduler.status` now says whether the separate worker program reported in the last 15 minutes |
+| `/stats` | New count `radar_images` |
+
+---
+
 ## What changed in 3.0.0
 
 The hackathon demo data is gone. **No address was removed and no field was renamed**, but many answers
@@ -40,30 +53,22 @@ cd KazakhAI_ML_Gemini
 uvicorn api.app:app --host 0.0.0.0 --port 8000 --reload
 ```
 
+It needs a PostgreSQL database in `DATABASE_URL`. The [main README](README.md) shows how to start one.
+
 - API base URL (local dev): `http://localhost:8000`
 - Swagger/OpenAPI UI: `http://localhost:8000/docs`
 - Redoc UI: `http://localhost:8000/redoc`
 
-On start the server prepares its SQLite database, loads the list of ports and platforms, and starts a
-background scheduler. The scheduler collects weather right away and then every
-`REFRESH_INTERVAL_SECONDS` (default `3600`).
+The API only reads and answers. A second program, the worker, fetches radar images and weather. While the worker is
+not running, `/weather`, `/assets` and `/images` get nothing new.
 
 ### Deployed (Railway)
 
-The repo is Railway-ready (root `Dockerfile` + `railway.toml`). After deployment the API
-base URL is the Railway-generated domain, e.g. `https://khudaferin.up.railway.app`.
-Swagger lives at `<base>/docs`; the machine-readable spec at `<base>/openapi.json`.
+[`docs/deploy-railway.md`](docs/deploy-railway.md) describes the setup and every setting. The API base URL is the
+domain that Railway generates, e.g. `https://khudaferin.up.railway.app`. Swagger lives at `<base>/docs`; the
+machine-readable spec at `<base>/openapi.json`.
 
 Use `GET <base>/api/v1` to programmatically discover the full route list at runtime.
-
-Environment variables you may set on Railway:
-
-| Variable | Default | Purpose |
-| :--- | :--- | :--- |
-| `CORS_ORIGINS` | `*` | Comma-separated frontend origins allowed by CORS. |
-| `REFRESH_INTERVAL_SECONDS` | `3600` | Scheduler refresh interval. |
-| `DATABASE_PATH` | unset | SQLite file path; set to a Volume mount for persistence. |
-| `ADMIN_API_KEY` | unset | Key for the `/admin` addresses. While it is unset, they are closed. |
 
 ### CORS
 CORS is wide open by default (`allow_origins=["*"]`, credentials disabled). In production,
@@ -132,7 +137,7 @@ the frontend can render navigation / confirm a route exists before calling it.
 {
   "status": "success",
   "project": "khudaferin",
-  "api_version": "3.0.0",
+  "api_version": "3.1.0",
   "documentation": "/docs",
   "openapi_spec": "/openapi.json",
   "routes": [ {"method": "GET", "path": "/api/v1/health", "methods": ["GET"]}, ... ]
@@ -140,22 +145,29 @@ the frontend can render navigation / confirm a route exists before calling it.
 ```
 
 #### `GET /api/v1/health`
-**Purpose:** Whether the server is up, which parts have real data behind them, record counts and the
-state of the background scheduler. `background_scheduler.status` is `"active"` or `"stopped"`.
+**Purpose:** Whether the server is up, which parts have real data behind them, record counts, the
+state of the radar images and of the worker. `background_scheduler.status` is `"active"` or `"stopped"`.
 
 ```jsonc
 {
   "server_status": "ONLINE",
   "project": "khudaferin",
-  "api_version": "3.0.0",
+  "api_version": "3.1.0",
   "region_coverage": "Caspian Sea Basin (EPSG:4326)",
-  "storage_backend": "SQLite (dependency-free operational store)",
+  "storage_backend": "PostgreSQL",
   "active_models": {
     "slick_detection": "not_available",
     "drift_forecast": "not_available",
     "cleanup_priority": "not_available"
   },
   "database_counts": { /* same as /api/v1/stats */ },
+  "images": {
+    "last_stored": {"image_id": "...", "captured_at": "ISO", "stored_at": "ISO"},  // null before the first image
+    "waiting": 0, "failed": 0,
+    "units_this_month": 183.0, "units_limit": 9000,   // monthly quota of the image service
+    "last_search_at": "ISO",                          // null before the first search
+    "last_error": {"message": "...", "at": "ISO"}     // latest problem, also after it is solved. null if none
+  },
   "background_scheduler": { "status": "active", "interval_seconds": 3600, "endpoint": "POST /api/v1/admin/refresh" }
 }
 ```
@@ -300,6 +312,7 @@ positions are approximate and not yet checked against an official source.
   "stats": {
     "incidents":0,"forecast_frames":0,"anomaly_masks":0,"risk_scores":0,
     "energy_impacts":0,"infrastructure_assets":21,"heatmap_cells":0,
+    "radar_images":0,
     "weather_records":6,"max_priority_score":0,
     "incidents_by_type": {},
     "total_maintenance_savings_usd":null,
@@ -383,6 +396,46 @@ Answers `404` for every image until detection is built.
 
 ---
 
+### 3.9 Radar images
+
+#### `GET /api/v1/images`
+**Purpose:** Sentinel-1 radar images of the watched part of the sea, newest first. Use it to show how fresh the
+data is. There are about three new images a day. The picture itself is not in the answer.
+
+**Query params (all optional):**
+- `status`: `waiting`, `fetching`, `stored` or `failed`
+- `from`, `to`: limits for `captured_at`, as a day (`2025-08-16`) or a time (`2025-08-16T12:00:00Z`). `from` is
+  included, `to` is not. Without a zone they count as UTC.
+- `limit`: default 100, max 1000
+
+```jsonc
+{
+  "status": "success",
+  "data_type": "radar_images",
+  "count": 1,
+  "images": [
+    {
+      "image_id": "S1A_IW_GRDH_1SDV_20250816T024319_...",
+      "platform": "sentinel-1a",
+      "captured_at": "2025-08-16T02:43:19Z",   // when the satellite took it
+      "published_at": "2025-08-16T03:51:02Z",  // when it became available
+      "stored_at": "2025-08-16T04:05:11Z",     // null until it is stored
+      "status": "stored",                      // waiting | fetching | stored | failed
+      "reason": null,                          // why the last attempt failed
+      "sea_area_km2": 25369.9,                 // watched sea inside the image's outline
+      "valid_share": 0.97,                     // 0..1, how much of that sea the image really shows. null until stored
+      "checked_for_oil": false                 // always false for now
+    }
+  ]
+}
+```
+The values only show the format. A `failed` image has been tried five times and is given up.
+
+#### `GET /api/v1/images/{image_id}`
+**Purpose:** one image: `{ "status": "success", "image": { ... } }`, or `404`.
+
+---
+
 ## 4. Frontend checklist / recommendations
 
 1. **Models/Fetch strategy (SSR vs CSR):**
@@ -391,11 +444,12 @@ Answers `404` for every image until detection is built.
 2. **Map layers recommended:**
    - Incident markers ← `/api/v1/incidents` (and `/incidents/{id}` for popups)
    - Asset icons ← `/api/v1/assets`
+   - "Last satellite image" badge ← `images.last_stored.captured_at` in `/health`
    - Drift animation, regional heat overlay and weekly anomalies: hide them or show the `reason` for now
 3. **Live-ish dashboards:**
    - Sea level / trends ← `/trends`, `/trends/sea-level`: show the `reason` for now
    - Timeline ← `/timeline` (interval scrubber `start_day`/`end_day`)
-4. **Polling plan (no websocket):** the backend has a background scheduler but no push API.
+4. **Polling plan (no websocket):** the backend has no push API.
    - Poll `/health` or `/stats` every 30 to 60 s. The data itself changes about once an hour.
    - A "Refresh data" button should only fetch the lists again. It must not call `/admin/refresh`.
 5. **Error handling:** handle `404` with `{"detail"}`, `"not_available"` with `reason`, and empty lists.
@@ -430,6 +484,8 @@ GET  /api/v1/incidents/{id}/risk             404 while there are no incidents
 GET  /api/v1/energy-impact
 GET  /api/v1/oil-gas/risk?country=&category=&limit=
 GET  /api/v1/stats
+GET  /api/v1/images?status=&from=&to=&limit=
+GET  /api/v1/images/{image_id}               404 for an unknown image
 GET  /api/v1/trends/sea-level
 GET  /api/v1/trends
 GET  /api/v1/anomalies?week=

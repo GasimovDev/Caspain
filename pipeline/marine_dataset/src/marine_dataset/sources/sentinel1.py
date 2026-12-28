@@ -22,7 +22,7 @@ class Sentinel1Query(BaseModel):
     polarizations: tuple[Literal["VV", "VH"], ...] = ("VV",)
     orbit_direction: Literal["ASCENDING", "DESCENDING"] | None = None
     relative_orbit: int | None = Field(default=None, ge=1)
-    platform: Literal["sentinel-1a", "sentinel-1b", "sentinel-1c"] | None = None
+    platform: Literal["sentinel-1a", "sentinel-1b", "sentinel-1c", "sentinel-1d"] | None = None
     limit: int = Field(default=100, ge=1, le=1000)
 
     @model_validator(mode="after")

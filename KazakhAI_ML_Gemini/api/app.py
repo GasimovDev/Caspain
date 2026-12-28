@@ -9,8 +9,9 @@ import os
 import sys
 import logging
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Literal, Optional
 from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,24 +26,23 @@ for p in (str(project_root), str(project_root / "src")):
 
 from api.auth import require_admin_key  # noqa: E402
 from api.responses import not_available  # noqa: E402
-from src.pipeline.scheduler import DEFAULT_INTERVAL_SECONDS as DEFAULT_REFRESH_INTERVAL_SECONDS  # noqa: E402
+from src.storage.db import open_database  # noqa: E402
+from src.worker import MONTHLY_UNITS, REFRESH_EVERY  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
 logger = logging.getLogger("LogicAPI_Server")
 
 # --------------------------------------------------------------------------
-# SQLite data-store bootstrap & analysis engines (imported lazily below)
+# Storage
 # --------------------------------------------------------------------------
 _db = None
-_scheduler = None
 _db_lock = threading.Lock()
 
 def _get_db():
     global _db
     with _db_lock:
         if _db is None:
-            from src.storage.db import CaspianDatabase
-            _db = CaspianDatabase()
+            _db = open_database()
         return _db
 
 
@@ -53,7 +53,7 @@ def _run_refresh() -> Dict[str, Any]:
 
 
 def _run_refresh_with_weather() -> Dict[str, Any]:
-    """Refresh + weather/rainfall ingestion (used by the background scheduler)."""
+    """Refresh and weather collection, as the worker does it every hour."""
     from src.ingestion.weather_ingest import ingest_weather
     result = _run_refresh()
     try:
@@ -67,29 +67,58 @@ def _run_refresh_with_weather() -> Dict[str, Any]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("Logic API starting - bootstrapping SQLite operational store...")
-    global _scheduler
-    # Opening the database deletes demo rows. If that fails, the server must not start.
+    # Without its database the server must not start.
     db = _get_db()
-    try:
-        _run_refresh()
-        logger.info("SQLite operational store ready.")
-    except Exception as exc:  # the scheduler tries again right away
-        logger.error(f"Startup refresh failed: {exc}")
-    # The first pass runs immediately and collects the weather, so a slow weather
-    # service never delays the server start.
-    from src.pipeline.scheduler import CaspianScheduler
-    _scheduler = CaspianScheduler(db, refresh_fn=lambda: _run_refresh_with_weather())
-    _scheduler.start()
+    logger.info("Logic API ready.")
     yield
-    _scheduler.stop()
-    logger.info("Background scheduler stopped.")
-    if _db is not None:
-        _db.close()
-        logger.info("Logic API shutting down - database closed.")
+    db.close()
 
 
-API_VERSION = "3.0.0"
+# The worker reports every minute, and after each download.
+WORKER_SILENT_AFTER = timedelta(minutes=15)
+
+
+def _utc(moment: Optional[datetime]) -> Optional[datetime]:
+    """A time without a zone counts as UTC."""
+    return moment.replace(tzinfo=timezone.utc) if moment and moment.tzinfo is None else moment
+
+
+def _image_answer(row: Dict[str, Any]) -> Dict[str, Any]:
+    """What the API tells about one radar image."""
+    return {
+        "image_id": row["image_id"],
+        "platform": row["platform"],
+        "captured_at": row["captured_at"],
+        "published_at": row["published_at"],
+        "stored_at": row["stored_at"],
+        "status": row["status"],
+        "reason": row["last_error"],
+        "sea_area_km2": row["sea_area_km2"],
+        "valid_share": row["valid_share"],
+        "checked_for_oil": False,  # comes with the detector
+    }
+
+
+def _images_summary(worker: Dict[str, Any]) -> Dict[str, Any]:
+    db, now = _get_db(), datetime.now(timezone.utc)
+    last = db.last_stored_image()
+    counts = db.count_images()
+    return {
+        "last_stored": last and {key: last[key] for key in ("image_id", "captured_at", "stored_at")},
+        "waiting": counts.get("waiting", 0) + counts.get("fetching", 0),
+        "failed": counts.get("failed", 0),
+        "units_this_month": round(db.units_this_month(now), 1),
+        "units_limit": MONTHLY_UNITS,
+        "last_search_at": worker["last_search_at"],
+        "last_error": worker["last_error"] and {"message": worker["last_error"], "at": worker["last_error_at"]},
+    }
+
+
+def _worker_is_alive(last_loop_at: Optional[datetime]) -> bool:
+    return last_loop_at is not None and datetime.now(timezone.utc) - last_loop_at < WORKER_SILENT_AFTER
+
+
+API_VERSION = "3.1.0"
 
 # Initialize core FastAPI server app
 app = FastAPI(
@@ -133,21 +162,23 @@ class RefreshRequest(BaseModel):
 def check_health() -> Dict[str, Any]:
     """Reports whether the server is up and which parts have real data."""
     db = _get_db()
+    worker = db.worker_status()
     return {
         "server_status": "ONLINE",
         "project": "khudaferin",
         "api_version": API_VERSION,
         "region_coverage": "Caspian Sea Basin (EPSG:4326)",
-        "storage_backend": "SQLite (dependency-free operational store)",
+        "storage_backend": "PostgreSQL",
         "active_models": {
             "slick_detection": "not_available",
             "drift_forecast": "not_available",
             "cleanup_priority": "not_available",
         },
         "database_counts": db.stats(),
+        "images": _images_summary(worker),
         "background_scheduler": {
-            "status": "active" if _scheduler and _scheduler.is_running() else "stopped",
-            "interval_seconds": DEFAULT_REFRESH_INTERVAL_SECONDS,
+            "status": "active" if _worker_is_alive(worker["last_loop_at"]) else "stopped",
+            "interval_seconds": int(REFRESH_EVERY.total_seconds()),
             "endpoint": "POST /api/v1/admin/refresh",
         },
     }
@@ -173,6 +204,33 @@ def api_index() -> Dict[str, Any]:
         "openapi_spec": "/openapi.json",
         "routes": routes,
     }
+
+
+# ===========================================================================
+# Radar images
+# ===========================================================================
+@app.get("/api/v1/images", summary="Radar images of the watched area, newest first")
+def list_images(
+    status_filter: Optional[Literal["waiting", "fetching", "stored", "failed"]] = Query(default=None, alias="status"),
+    start: Optional[datetime] = Query(default=None, alias="from", description="Taken at this time or later."),
+    end: Optional[datetime] = Query(default=None, alias="to", description="Taken before this time."),
+    limit: int = Query(default=100, ge=1, le=1000),
+) -> Dict[str, Any]:
+    rows = _get_db().images(status_filter, _utc(start), _utc(end), limit)
+    return {
+        "status": "success",
+        "data_type": "radar_images",
+        "count": len(rows),
+        "images": [_image_answer(row) for row in rows],
+    }
+
+
+@app.get("/api/v1/images/{image_id}", summary="One radar image")
+def get_image(image_id: str) -> Dict[str, Any]:
+    row = _get_db().image(image_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Image {image_id} not found.")
+    return {"status": "success", "image": _image_answer(row)}
 
 
 # ===========================================================================
@@ -226,7 +284,7 @@ def get_incident_detail(incident_id: str) -> Dict[str, Any]:
         "incident": incident,
         "forecasts": db.forecasts_for(incident_id),
         "risk_scores": db.risk_scores(incident_id),
-        "energy_impact": db.energy_impacts(incident_id),
+        "energy_impact": [],  # not measured yet
     }
 
 
@@ -377,10 +435,7 @@ def timeline(
 @app.get("/api/v1/weather", summary="Weather history records")
 def weather_history(limit: int = Query(default=100, ge=1, le=1000)) -> Dict[str, Any]:
     db = _get_db()
-    rows = db.conn.execute(
-        "SELECT * FROM weather_history ORDER BY observed_at DESC LIMIT ?", (limit,)
-    ).fetchall()
-    return {"status": True, "data_type": "weather_history", "records": [dict(r) for r in rows]}
+    return {"status": True, "data_type": "weather_history", "records": db.weather(limit)}
 
 
 # ===========================================================================

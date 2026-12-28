@@ -3,7 +3,7 @@ Weather & rainfall ingestion (Backend Task 1).
 
 Fetches live meteorological observations for a set of Caspian coastal reference
 stations from Open-Meteo (wind speed, wind direction, rainfall, air temperature),
-then persists them into the SQLite weather_history table.
+then stores them in the weather_history table.
 
 Standard library only: uses `urllib.request` so no new dependency layer is added.
 When a station cannot be read, nothing is stored for it.
@@ -17,9 +17,8 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 
-from src.storage.db import CaspianDatabase
+from src.storage.db import Database, open_database
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
 logger = logging.getLogger("WeatherIngest")
 
 # (station, lat, lon) reference points around the Caspian rim.
@@ -64,15 +63,14 @@ def _fetch_station(lat: float, lon: float, timeout: int = 15) -> Optional[Dict[s
     }
 
 
-def ingest_weather(db: Optional[CaspianDatabase] = None) -> Dict[str, Any]:
+def ingest_weather(db: Database) -> Dict[str, Any]:
     """Fetches and stores the current weather for all stations.
 
     A station without a reading is reported in `failed` and stores nothing.
     """
-    db = db or CaspianDatabase()
     observed_at = datetime.now(timezone.utc).isoformat()
 
-    # Fetch before taking the database lock, so a slow service cannot freeze the API.
+    # Fetch before opening the transaction, so a slow service does not hold a connection.
     readings, failed = [], []
     for station, lat, lon in STATIONS:
         values = _fetch_station(lat, lon)
@@ -87,10 +85,9 @@ def ingest_weather(db: Optional[CaspianDatabase] = None) -> Dict[str, Any]:
                 "source": SOURCE,
             })
 
-    with db.locked():
+    with db.transaction():
         for reading in readings:
             db.insert_weather(reading)
-        db.commit()
 
     status = "success" if not failed else "partial" if readings else "error"
     logger.info(f"Stored {len(readings)} weather records, {len(failed)} stations failed.")
@@ -104,4 +101,4 @@ def ingest_weather(db: Optional[CaspianDatabase] = None) -> Dict[str, Any]:
 
 
 if __name__ == "__main__":
-    print(ingest_weather())
+    print(ingest_weather(open_database()))

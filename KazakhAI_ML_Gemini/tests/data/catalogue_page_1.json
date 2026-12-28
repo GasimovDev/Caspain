@@ -1,0 +1,426 @@
+{
+ "type": "FeatureCollection",
+ "links": [
+  {
+   "rel": "next",
+   "type": "application/geo+json",
+   "method": "POST",
+   "href": "https://stac.dataspace.copernicus.eu/v1/search",
+   "body": {
+    "collections": [
+     "sentinel-1-grd"
+    ],
+    "bbox": [
+     48.9,
+     39.9,
+     53.8,
+     47.4
+    ],
+    "datetime": "2026-12-24T00:00:00Z/2026-12-27T00:00:00Z",
+    "limit": 4,
+    "token": "next:sentinel-1-grd:S1D_IW_GRDH_1SDV_20261224T142127_20261224T142152_006048_00BB48_C050_COG"
+   }
+  },
+  {
+   "rel": "root",
+   "type": "application/json",
+   "href": "https://stac.dataspace.copernicus.eu/v1/"
+  },
+  {
+   "rel": "self",
+   "type": "application/json",
+   "href": "https://stac.dataspace.copernicus.eu/v1/search"
+  }
+ ],
+ "features": [
+  {
+   "id": "S1D_IW_GRDH_1SDV_20261226T025852_20261226T025917_006070_00BC16_832D_COG",
+   "bbox": [
+    45.355175,
+    43.401382,
+    48.901176,
+    45.297188
+   ],
+   "type": "Feature",
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       48.489922,
+       43.401382
+      ],
+      [
+       48.901176,
+       44.900307
+      ],
+      [
+       45.685467,
+       45.297188
+      ],
+      [
+       45.355175,
+       43.79845
+      ],
+      [
+       48.489922,
+       43.401382
+      ]
+     ]
+    ]
+   },
+   "collection": "sentinel-1-grd",
+   "properties": {
+    "created": "2026-12-26T04:18:12.205770Z",
+    "expires": "2262-01-01T00:00:00.000000Z",
+    "updated": "2026-12-26T05:39:52.826725Z",
+    "datetime": "2026-12-26T02:58:52.364710Z",
+    "platform": "sentinel-1d",
+    "published": "2026-12-26T05:39:52.826725Z",
+    "instruments": [
+     "sar"
+    ],
+    "end_datetime": "2026-12-26T02:59:17.362755Z",
+    "product:type": "IW_GRDH_1S",
+    "view:azimuth": 194.0175517242008,
+    "constellation": "sentinel-1",
+    "start_datetime": "2026-12-26T02:58:52.364710Z",
+    "sat:orbit_cycle": 42,
+    "sat:orbit_state": "descending",
+    "eopf:datatake_id": "48150",
+    "processing:level": "L1",
+    "sar:polarizations": [
+     "VV",
+     "VH"
+    ],
+    "processing:version": "01.00",
+    "product:timeliness": "PT24H",
+    "sar:frequency_band": "C",
+    "sat:absolute_orbit": 6070,
+    "sat:relative_orbit": 79,
+    "processing:datetime": "2026-12-26T05:20:47.357932Z",
+    "processing:facility": "Copernicus Data Space Ecosystem-CloudFerro",
+    "processing:software": {
+     "eometadatatool": "0"
+    },
+    "sar:instrument_mode": "IW",
+    "eopf:origin_datetime": "2026-12-26T04:18:12.205770Z",
+    "sar:center_frequency": 5.405,
+    "view:incidence_angle": 38.78014268345702,
+    "sar:pixel_spacing_range": 10.0,
+    "sar:observation_direction": "right",
+    "sar:pixel_spacing_azimuth": 10.0,
+    "product:timeliness_category": "Fast-24h",
+    "eopf:instrument_configuration_id": 5,
+    "sat:platform_international_designator": "2025-251A"
+   },
+   "stac_extensions": [
+    "https://cs-si.github.io/eopf-stac-extension/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/alternate-assets/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/authentication/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/file/v2.1.0/schema.json",
+    "https://stac-extensions.github.io/processing/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/product/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/projection/v2.0.0/schema.json",
+    "https://stac-extensions.github.io/sar/v1.3.0/schema.json",
+    "https://stac-extensions.github.io/sat/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/storage/v2.0.0/schema.json",
+    "https://stac-extensions.github.io/timestamps/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/view/v1.1.0/schema.json"
+   ],
+   "stac_version": "1.1.0"
+  },
+  {
+   "id": "S1D_IW_GRDH_1SDV_20261226T025823_20261226T025852_006070_00BC16_AD48_COG",
+   "bbox": [
+    45.684227,
+    44.900394,
+    49.399879,
+    47.05254
+   ],
+   "type": "Feature",
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       48.901199,
+       44.900394
+      ],
+      [
+       49.399879,
+       46.655209
+      ],
+      [
+       46.079689,
+       47.05254
+      ],
+      [
+       45.684227,
+       45.297417
+      ],
+      [
+       48.901199,
+       44.900394
+      ]
+     ]
+    ]
+   },
+   "collection": "sentinel-1-grd",
+   "properties": {
+    "created": "2026-12-26T04:18:12.428597Z",
+    "expires": "2262-01-01T00:00:00.000000Z",
+    "updated": "2026-12-26T05:42:15.129438Z",
+    "datetime": "2026-12-26T02:58:23.074402Z",
+    "platform": "sentinel-1d",
+    "published": "2026-12-26T05:42:15.129438Z",
+    "instruments": [
+     "sar"
+    ],
+    "end_datetime": "2026-12-26T02:58:52.363217Z",
+    "product:type": "IW_GRDH_1S",
+    "view:azimuth": 194.2380944092207,
+    "constellation": "sentinel-1",
+    "start_datetime": "2026-12-26T02:58:23.074402Z",
+    "sat:orbit_cycle": 42,
+    "sat:orbit_state": "descending",
+    "eopf:datatake_id": "48150",
+    "processing:level": "L1",
+    "sar:polarizations": [
+     "VV",
+     "VH"
+    ],
+    "processing:version": "01.00",
+    "product:timeliness": "PT24H",
+    "sar:frequency_band": "C",
+    "sat:absolute_orbit": 6070,
+    "sat:relative_orbit": 79,
+    "processing:datetime": "2026-12-26T05:20:52.046801Z",
+    "processing:facility": "Copernicus Data Space Ecosystem-CloudFerro",
+    "processing:software": {
+     "eometadatatool": "0"
+    },
+    "sar:instrument_mode": "IW",
+    "eopf:origin_datetime": "2026-12-26T04:18:12.428597Z",
+    "sar:center_frequency": 5.405,
+    "view:incidence_angle": 38.73834455827717,
+    "sar:pixel_spacing_range": 10.0,
+    "sar:observation_direction": "right",
+    "sar:pixel_spacing_azimuth": 10.0,
+    "product:timeliness_category": "Fast-24h",
+    "eopf:instrument_configuration_id": 5,
+    "sat:platform_international_designator": "2025-251A"
+   },
+   "stac_extensions": [
+    "https://cs-si.github.io/eopf-stac-extension/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/alternate-assets/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/authentication/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/file/v2.1.0/schema.json",
+    "https://stac-extensions.github.io/processing/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/product/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/projection/v2.0.0/schema.json",
+    "https://stac-extensions.github.io/sar/v1.3.0/schema.json",
+    "https://stac-extensions.github.io/sat/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/storage/v2.0.0/schema.json",
+    "https://stac-extensions.github.io/timestamps/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/view/v1.1.0/schema.json"
+   ],
+   "stac_version": "1.1.0"
+  },
+  {
+   "id": "S1D_IW_GRDH_1SDV_20261224T142152_20261224T142225_006048_00BB48_6FD5_COG",
+   "bbox": [
+    50.366955,
+    45.638412,
+    54.24213,
+    48.040367
+   ],
+   "type": "Feature",
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       50.366955,
+       47.638039
+      ],
+      [
+       50.9478,
+       45.638412
+      ],
+      [
+       54.24213,
+       46.040024
+      ],
+      [
+       53.785587,
+       48.040367
+      ],
+      [
+       50.366955,
+       47.638039
+      ]
+     ]
+    ]
+   },
+   "collection": "sentinel-1-grd",
+   "properties": {
+    "created": "2026-12-24T15:56:12.913080Z",
+    "expires": "2262-01-01T00:00:00.000000Z",
+    "updated": "2026-12-24T17:34:33.539553Z",
+    "datetime": "2026-12-24T14:21:52.103622Z",
+    "platform": "sentinel-1d",
+    "published": "2026-12-24T17:34:33.539553Z",
+    "instruments": [
+     "sar"
+    ],
+    "end_datetime": "2026-12-24T14:22:25.494539Z",
+    "product:type": "IW_GRDH_1S",
+    "view:azimuth": 345.6501510938821,
+    "constellation": "sentinel-1",
+    "start_datetime": "2026-12-24T14:21:52.103622Z",
+    "sat:orbit_cycle": 42,
+    "sat:orbit_state": "ascending",
+    "eopf:datatake_id": "47944",
+    "processing:level": "L1",
+    "sar:polarizations": [
+     "VV",
+     "VH"
+    ],
+    "processing:version": "01.00",
+    "product:timeliness": "PT24H",
+    "sar:frequency_band": "C",
+    "sat:absolute_orbit": 6048,
+    "sat:relative_orbit": 57,
+    "processing:datetime": "2026-12-24T17:15:08.369910Z",
+    "processing:facility": "Copernicus Data Space Ecosystem-CloudFerro",
+    "processing:software": {
+     "eometadatatool": "0"
+    },
+    "sar:instrument_mode": "IW",
+    "eopf:origin_datetime": "2026-12-24T15:56:12.913080Z",
+    "sar:center_frequency": 5.405,
+    "view:incidence_angle": 38.61797441859019,
+    "sar:pixel_spacing_range": 10.0,
+    "sar:observation_direction": "right",
+    "sar:pixel_spacing_azimuth": 10.0,
+    "product:timeliness_category": "Fast-24h",
+    "eopf:instrument_configuration_id": 5,
+    "sat:platform_international_designator": "2025-251A"
+   },
+   "stac_extensions": [
+    "https://cs-si.github.io/eopf-stac-extension/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/alternate-assets/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/authentication/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/file/v2.1.0/schema.json",
+    "https://stac-extensions.github.io/processing/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/product/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/projection/v2.0.0/schema.json",
+    "https://stac-extensions.github.io/sar/v1.3.0/schema.json",
+    "https://stac-extensions.github.io/sat/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/storage/v2.0.0/schema.json",
+    "https://stac-extensions.github.io/timestamps/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/view/v1.1.0/schema.json"
+   ],
+   "stac_version": "1.1.0"
+  },
+  {
+   "id": "S1D_IW_GRDH_1SDV_20261224T142127_20261224T142152_006048_00BB48_C050_COG",
+   "bbox": [
+    50.947826,
+    44.140244,
+    54.576279,
+    46.039783
+   ],
+   "type": "Feature",
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       50.947826,
+       45.638325
+      ],
+      [
+       51.368336,
+       44.140244
+      ],
+      [
+       54.576279,
+       44.541607
+      ],
+      [
+       54.240746,
+       46.039783
+      ],
+      [
+       50.947826,
+       45.638325
+      ]
+     ]
+    ]
+   },
+   "collection": "sentinel-1-grd",
+   "properties": {
+    "created": "2026-12-24T15:56:12.068574Z",
+    "expires": "2262-01-01T00:00:00.000000Z",
+    "updated": "2026-12-24T17:17:54.732365Z",
+    "datetime": "2026-12-24T14:21:27.103414Z",
+    "platform": "sentinel-1d",
+    "published": "2026-12-24T17:17:54.732365Z",
+    "instruments": [
+     "sar"
+    ],
+    "end_datetime": "2026-12-24T14:21:52.102130Z",
+    "product:type": "IW_GRDH_1S",
+    "view:azimuth": 345.90503624668,
+    "constellation": "sentinel-1",
+    "start_datetime": "2026-12-24T14:21:27.103414Z",
+    "sat:orbit_cycle": 42,
+    "sat:orbit_state": "ascending",
+    "eopf:datatake_id": "47944",
+    "processing:level": "L1",
+    "sar:polarizations": [
+     "VV",
+     "VH"
+    ],
+    "processing:version": "01.00",
+    "product:timeliness": "PT24H",
+    "sar:frequency_band": "C",
+    "sat:absolute_orbit": 6048,
+    "sat:relative_orbit": 57,
+    "processing:datetime": "2026-12-24T16:59:24.259605Z",
+    "processing:facility": "Copernicus Data Space Ecosystem-CloudFerro",
+    "processing:software": {
+     "eometadatatool": "0"
+    },
+    "sar:instrument_mode": "IW",
+    "eopf:origin_datetime": "2026-12-24T15:56:12.068574Z",
+    "sar:center_frequency": 5.405,
+    "view:incidence_angle": 38.67745855451908,
+    "sar:pixel_spacing_range": 10.0,
+    "sar:observation_direction": "right",
+    "sar:pixel_spacing_azimuth": 10.0,
+    "product:timeliness_category": "Fast-24h",
+    "eopf:instrument_configuration_id": 5,
+    "sat:platform_international_designator": "2025-251A"
+   },
+   "stac_extensions": [
+    "https://cs-si.github.io/eopf-stac-extension/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/alternate-assets/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/authentication/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/file/v2.1.0/schema.json",
+    "https://stac-extensions.github.io/processing/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/product/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/projection/v2.0.0/schema.json",
+    "https://stac-extensions.github.io/sar/v1.3.0/schema.json",
+    "https://stac-extensions.github.io/sat/v1.2.0/schema.json",
+    "https://stac-extensions.github.io/storage/v2.0.0/schema.json",
+    "https://stac-extensions.github.io/timestamps/v1.1.0/schema.json",
+    "https://stac-extensions.github.io/view/v1.1.0/schema.json"
+   ],
+   "stac_version": "1.1.0"
+  }
+ ],
+ "numberReturned": 4
+}
