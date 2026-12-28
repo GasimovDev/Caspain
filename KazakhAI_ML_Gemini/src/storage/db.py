@@ -495,12 +495,6 @@ class CaspianDatabase:
         n_cells = self.conn.execute("SELECT COUNT(*) FROM heatmap_cells").fetchone()[0]
         n_weather = self.conn.execute("SELECT COUNT(*) FROM weather_history").fetchone()[0]
         max_priority = self.conn.execute("SELECT COALESCE(MAX(priority_score), 0) FROM incidents").fetchone()[0]
-        total_impact = self.conn.execute(
-            "SELECT COALESCE(SUM(operational_disruption_avoided_usd), 0) FROM energy_impacts"
-        ).fetchone()[0]
-        total_savings = self.conn.execute(
-            "SELECT COALESCE(SUM(maintenance_savings_usd), 0) FROM energy_impacts"
-        ).fetchone()[0]
         by_type = {
             r["pollution_type"]: r["cnt"]
             for r in self.conn.execute(
@@ -518,8 +512,8 @@ class CaspianDatabase:
             "weather_records": n_weather,
             "max_priority_score": max_priority,
             "incidents_by_type": by_type,
-            "total_maintenance_savings_usd": total_savings,
-            "total_disruption_avoided_usd": total_impact,
+            "total_maintenance_savings_usd": None,  # no measured data yet
+            "total_disruption_avoided_usd": None,
         }
 
     def commit(self) -> None:
