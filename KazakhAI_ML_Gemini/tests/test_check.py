@@ -54,7 +54,7 @@ def test_dark_line_is_a_possible_slick(stored):
     assert found.result == "possible_slicks" and len(found.patches) == 1
     assert found.checkable_share > 0.99 and set(found.left_out) == {"shore", "ice", "wind", "calm_water"}
     assert (found.wind_low_ms, found.wind_high_ms, found.weather_source) == (6, 6, "a weather model")
-    assert found.detector == "dark-patch-1" and stored.asked == [CAPTURED]
+    assert found.detector == "dark-patch-2" and stored.asked == [CAPTURED]
     patch = found.patches[0]
     (lon,), (lat,) = transform("EPSG:32639", "EPSG:4326", [LEFT + 20_500], [TOP - 20_000])
     assert patch.centre_lon == pytest.approx(lon, abs=0.002) and patch.centre_lat == pytest.approx(lat, abs=0.002)

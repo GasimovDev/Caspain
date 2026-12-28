@@ -21,7 +21,7 @@ from scipy import ndimage
 
 from src.area.area import GRID_M
 
-DETECTOR = "dark-patch-1"      # change it with any number below, results keep this name
+DETECTOR = "dark-patch-2"      # change it with any number below, results keep this name
 
 STEP_M = 2 * GRID_M            # the image is halved to 80 m, which takes out much of the grain
 KM2 = (STEP_M / 1000) ** 2     # of one point
@@ -30,6 +30,7 @@ NEIGHBOURHOOD = 151            # points, 12 km, to find out how bright the sea i
 ROUNDS = 3                     # of that search, each without the patches of the one before
 NORMAL_DB = (-4.0, 2.0)        # sea between 4 dB brighter and 2 dB darker than its surroundings is normal
 EDGE_DB, CORE_DB = 1.5, 3.0    # how much darker a patch is at its edge, and at least somewhere inside
+MEAN_DB = 2.5                  # and on average. Weather fronts and waves below the surface stay under it
 SMALLEST_KM2, LARGEST_KM2 = 1.0, 300.0
 WIDEST_KM = 6.0
 ICE_SHARE = 0.15
@@ -38,6 +39,9 @@ CALM_DB = -26.0                # surroundings darker than this have no waves tha
 NORMAL_SHARE = 0.80            # less normal sea than this around a point means calm water
 AROUND = 90                    # points, 7 km
 DARK_AROUND = 0.10             # more dark sea than this around a patch means calm water
+LAND_DB = 3.0                  # dry land that the sea mask does not know is this much brighter than the sea
+LAND_KM2 = 1.0                 # and at least this large. A ship or a platform stays below 0.4
+BESIDE = 6                     # points, 480 m, between a patch and such land
 
 
 @dataclass(frozen=True)
@@ -68,7 +72,7 @@ def find_patches(vv: np.ndarray, near_shore: np.ndarray, wind_ms: np.ndarray, ic
     three are on the grid of 80 m that starts at the same corner. An odd last row or column
     is not looked at.
     """
-    power, sea = _halve(vv)
+    power, sea = halve(vv)
     if not sea.any():
         return Detection([], 0.0, {reason: 0.0 for reason in ("shore", "ice", "wind", "calm_water")}, 0.0, 0.0)
     darkness, surroundings, normal = _compare_with_surroundings(power, sea)
@@ -80,8 +84,9 @@ def find_patches(vv: np.ndarray, near_shore: np.ndarray, wind_ms: np.ndarray, ic
     wind = (wind_ms < WIND_MS[0]) | (wind_ms > WIND_MS[1])
     usable = sea & ~shore & ~ice & ~wind & ~calm
 
-    patches, among_calm = _outline(darkness, sea, usable, wind_ms, transform)
+    patches, among_calm, beside_land = _outline(darkness, sea, usable, wind_ms, transform)
     calm |= among_calm
+    shore = shore | beside_land
 
     left_out, rest, total = {}, sea.copy(), sea.sum()
     for reason, where in (("shore", shore), ("ice", ice), ("wind", wind), ("calm_water", calm)):
@@ -92,7 +97,7 @@ def find_patches(vv: np.ndarray, near_shore: np.ndarray, wind_ms: np.ndarray, ic
                      wind_low_ms=float(wind_ms[sea].min()), wind_high_ms=float(wind_ms[sea].max()))
 
 
-def _halve(vv: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+def halve(vv: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """The mean power of 2 by 2 pixels, and where there is sea with data."""
     height, width = vv.shape[0] // 2, vv.shape[1] // 2
     power_of = 10 ** ((np.arange(65536, dtype=np.float32) / 500 - 60) / 10)
@@ -128,13 +133,13 @@ def _compare_with_surroundings(power: np.ndarray, sea: np.ndarray) -> Tuple[np.n
 
 
 def _outline(darkness: np.ndarray, sea: np.ndarray, usable: np.ndarray, wind_ms: np.ndarray,
-             transform: Affine) -> Tuple[List[Patch], np.ndarray]:
-    """The patches, and where dark places were taken for calm water."""
+             transform: Affine) -> Tuple[List[Patch], np.ndarray, np.ndarray]:
+    """The patches, and where dark places were taken for calm water or for the shore of new land."""
     dark = darkness > EDGE_DB
     numbers, count = ndimage.label(dark, np.ones((3, 3)))
-    calm = np.zeros(sea.shape, bool)
+    calm, shore = np.zeros(sea.shape, bool), np.zeros(sea.shape, bool)
     if not count:
-        return [], calm
+        return [], calm, shore
     # How many points each dark place has: all of them, the usable ones, the very dark ones.
     points, good, core = (np.bincount(numbers[where], minlength=count + 1)
                           for where in (dark, usable & dark, darkness > CORE_DB))
@@ -152,9 +157,14 @@ def _outline(darkness: np.ndarray, sea: np.ndarray, usable: np.ndarray, wind_ms:
         if area[number] > LARGEST_KM2 or width_km > WIDEST_KM or dark_around > DARK_AROUND:
             calm[place] |= own
             continue
+        if _land_beside(numbers[wide] == number, sea[wide] & (darkness[wide] < -LAND_DB)):
+            shore[place] |= own
+            continue
+        contrast = float(darkness[place][own].mean())
+        if contrast < MEAN_DB:
+            continue
 
         length_km = float(np.hypot(*own.shape)) * STEP_M / 1000
-        contrast = float(darkness[place][own].mean())
         wind = float(wind_ms[place][own].mean())
         corner = transform @ Affine.translation(2 * place[1].start, 2 * place[0].start) @ Affine.scale(2)
         rows, columns = np.nonzero(own)
@@ -162,7 +172,17 @@ def _outline(darkness: np.ndarray, sea: np.ndarray, usable: np.ndarray, wind_ms:
             outline=_polygons(own, corner), centre=corner @ (columns.mean() + 0.5, rows.mean() + 0.5),
             area_km2=float(area[number]), length_km=length_km, contrast_db=contrast, wind_ms=wind,
             score=_score(contrast, dark_around, length_km / width_km, wind, float(area[number]))))
-    return patches, calm
+    return patches, calm, shore
+
+
+def _land_beside(own: np.ndarray, bright: np.ndarray) -> bool:
+    """The Caspian falls, so there are islands and strips of land that the sea mask of 2021 shows as sea."""
+    numbers, count = ndimage.label(bright, np.ones((3, 3)))
+    if not count:
+        return False
+    close = numbers[ndimage.distance_transform_edt(~own) <= BESIDE]
+    area = np.bincount(numbers.ravel()) * KM2
+    return bool((area[close[close > 0]] >= LAND_KM2).any())
 
 
 def _polygons(own: np.ndarray, transform: Affine) -> Dict[str, Any]:

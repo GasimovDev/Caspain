@@ -47,7 +47,7 @@ def test_dark_line_is_outlined():
     assert patch.wind_ms == pytest.approx(6)
     assert found.checkable_share == pytest.approx(1, abs=0.01)
     assert (found.wind_low_ms, found.wind_high_ms) == (6, 6)
-    assert DETECTOR == "dark-patch-1"
+    assert DETECTOR == "dark-patch-2"
 
 def test_outline_is_where_the_line_is():
     patch = line().look().patches[0]
@@ -74,6 +74,25 @@ def test_small_patch_is_left_out():
 
 def test_faint_patch_is_left_out():
     assert Sea().darken(20, 20, 3, 3, by=1).look().patches == []
+    # Weather fronts and waves below the surface make many patches like this one, with a dark point here and there.
+    faint = Sea().darken(20, 20, 3, 3, by=2.1).darken(21, 21, 0.5, 0.5, by=2).look()
+    assert faint.patches == [] and faint.checkable_share > 0.99
+    assert len(Sea().darken(20, 20, 3, 3, by=3.1).look().patches) == 1
+
+def test_patch_beside_new_dry_land_is_shore():
+    """The sea falls, so there is land that the map of 2021 shows as sea. It is bright, and the
+    water behind it is dark because no wind reaches it."""
+    sea = line().darken(14, 21, 2, 1.5, by=-8)              # 3 km2 of land, 200 m from the dark line
+    found = sea.look()
+    assert found.patches == []
+    assert found.left_out["shore"] == pytest.approx(16 / 1600, abs=0.004)
+    assert found.checkable_share + sum(found.left_out.values()) == pytest.approx(1)
+
+@pytest.mark.parametrize("top,left,height,width", [
+    (14, 20.9, 0.5, 0.5),                                   # a ship or a platform with its echoes
+    (14, 22.5, 2, 1.5)])                                    # land 1.7 km away
+def test_patch_beside_a_ship_or_far_from_land_stays(top, left, height, width):
+    assert len(line().darken(top, left, height, width, by=-8).look().patches) == 1
 
 def test_points_without_any_signal_are_dark_and_not_missing():
     sea = Sea().darken(10, 20, 20, 0.8, by=100)            # level 1, the lowest there is

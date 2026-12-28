@@ -16,7 +16,7 @@ Nobody has confirmed them, so please never show one as oil. **Nothing was remove
 | `/images/{image_id}` | New list `possible_slicks` with the outline, size and score of each patch |
 | `/images?result=...` | New filter |
 | `/detect/segment` | Answers with the stored result of the image you name. Still `404` for an image that was not checked |
-| `/health` | `active_models.slick_detection` is the name of the method, for example `"dark-patch-1"` |
+| `/health` | `active_models.slick_detection` is the name of the method, for example `"dark-patch-2"` |
 | `/stats` | New counts `images_checked`, `checks_waiting`, `checks_failed` and `possible_slicks` |
 
 `/incidents` stays empty until a person has confirmed a slick. That comes with the next step.
@@ -174,7 +174,7 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
   "region_coverage": "Caspian Sea Basin (EPSG:4326)",
   "storage_backend": "PostgreSQL",
   "active_models": {
-    "slick_detection": "dark-patch-1",               // name and version of the method
+    "slick_detection": "dark-patch-2",               // name and version of the method
     "drift_forecast": "not_available",
     "cleanup_priority": "not_available"
   },
@@ -454,14 +454,14 @@ data is. There are about three new images a day. The picture itself is not in th
         "possible_slick_count": 2,
         "checkable_share": 0.56,               // 0..1, how much of the sea in the image could be judged
         "left_out": {                          // the rest of it, and why
-          "shore": 0.02,                       // closer than 3 km to the shore
+          "shore": 0.02,                       // closer than 3 km to the shore, or right beside new dry land
           "ice": 0.0,
           "wind": 0.0,                         // under 2 or over 12 m/s
           "calm_water": 0.42                   // so calm that everything looks dark
         },
         "wind_low_ms": 3.1, "wind_high_ms": 5.2,
         "weather_source": "NOAA GFS, run of 2025-08-16 00:00 UTC, hour 3",
-        "detector": "dark-patch-1",            // name and version of the method
+        "detector": "dark-patch-2",            // name and version of the method
         "checked_at": "2025-08-16T04:05:30Z"
       }
     }
@@ -479,7 +479,7 @@ How to show the result:
 | `not_reliable` | No dark patch, but more than half of the sea could not be judged | "Could not be judged", with the largest part of `left_out` |
 | `failed` | The search failed three times, or the weather was missing for two days | "Not checked", with `reason` |
 
-Oil under 1 km², close to the shore, or in very calm water is not found. So `nothing_found` does not mean that the sea
+Thin oil, oil under 1 km², close to the shore, or in very calm water is not found. So `nothing_found` does not mean that the sea
 is clean.
 
 #### `GET /api/v1/images/{image_id}`
