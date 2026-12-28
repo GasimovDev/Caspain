@@ -34,7 +34,8 @@ Radar, wind and training images are available. Sea currents are the one real gap
 | Need | Source | State | Limits |
 | --- | --- | --- | --- |
 | Radar images | [Sentinel-1 through Copernicus Data Space](https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/Data/S1GRD.html) | Ready | Free, [10,000 processing units a month](https://documentation.dataspace.copernicus.eu/Quotas.html) |
-| Wind | [Open-Meteo](https://open-meteo.com/) | Ready to build with | The free service is for non-commercial use, so we need a paid plan or another source before handover |
+| Wind and ice at the hour of an image | [NOAA GFS](https://registry.opendata.aws/noaa-gfs-bdp-pds) | In use since step 3 | Open to the public. Squares of about 28 km |
+| Weather on the coast | [Open-Meteo](https://open-meteo.com/) | In use | The free service is for non-commercial use, so we need a paid plan or another source before handover. NOAA GFS could replace it |
 | Oil examples | [1,200 oil images](https://zenodo.org/records/8346860) and [1,370 oil-free and look-alike images](https://zenodo.org/records/8253899) | Ready | CC BY 4.0, credit required, not from the Caspian |
 | Second test set | [Eastern Mediterranean slicks, 2019](https://essd.copernicus.org/articles/17/6807/2025/) | Ready | [CC BY 4.0](https://b2find.eudat.eu/dataset/e0aa46e0-5a1e-52d9-8b04-e194ea2e9e89), boxes and not outlines |
 | Real Caspian spill | [Disasters Charter activation 983](https://disasterscharter.org/activations/oil-spill-in-kazakhstan-activation-983-) | In the archive, not downloaded yet | 82 km². Sentinel-1A images from 16 August 2025, 02:43 UTC, and 17 August, 14:29 UTC, cover the route |

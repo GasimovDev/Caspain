@@ -36,9 +36,14 @@ def test_every_setting_is_in_the_guides():
 
 def test_frontend_guide_describes_an_image(client, db):
     text = (REPO / "frontend_integ.md").read_text(encoding="utf-8")
-    from test_images_api import DAY, add
-    add(db, "X", DAY)
-    for field in client.get("/api/v1/images/X").json()["image"]:
-        assert f'"{field}"' in text
-    assert client.get("/api/v1/health").json()["api_version"] == "3.1.0"
-    assert '"api_version": "3.1.0"' in text and "What changed in 3.1.0" in text
+    from test_images_api import DAY, NOW, result
+    from tests_support import store_image
+    store_image(db, "X", DAY)
+    db.check_done(db.claim_check(NOW), result("possible_slicks", [50]), NOW)
+    body = client.get("/api/v1/images/X").json()
+    stats = client.get("/api/v1/stats").json()["stats"]
+    for field in [*body, *body["image"], *body["image"]["check"], *body["image"]["check"]["left_out"],
+                  *body["possible_slicks"][0], *stats]:
+        assert f'"{field}"' in text, field
+    assert client.get("/api/v1/health").json()["api_version"] == "3.2.0"
+    assert '"api_version": "3.2.0"' in text and "What changed in 3.2.0" in text

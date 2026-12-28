@@ -5,10 +5,28 @@ the shape of its answer.
 
 ---
 
+## What changed in 3.2.0
+
+Every stored radar image is now searched for dark patches that could be oil. The API calls them **possible slicks**.
+Nobody has confirmed them, so please never show one as oil. **Nothing was removed or renamed.**
+
+| Address | What is new |
+| :--- | :--- |
+| `/images`, `/images/{image_id}` | `checked_for_oil` becomes `true` after the search. New part `check` with the result, and how much of the sea could be judged, see 3.9 |
+| `/images/{image_id}` | New list `possible_slicks` with the outline, size and score of each patch |
+| `/images?result=...` | New filter |
+| `/detect/segment` | Answers with the stored result of the image you name. Still `404` for an image that was not checked |
+| `/health` | `active_models.slick_detection` is the name of the method, for example `"dark-patch-3"` |
+| `/stats` | New counts `images_checked`, `checks_waiting`, `checks_failed` and `possible_slicks` |
+
+`/incidents` stays empty until a person has confirmed a slick. That comes with the next step.
+
+---
+
 ## What changed in 3.1.0
 
 The backend now collects real radar images of the sea. **Nothing was removed or renamed**, so a frontend that works
-with 3.0.0 keeps working. No oil is searched for yet: `checked_for_oil` is `false` on every image.
+with 3.0.0 keeps working.
 
 | Address | What is new |
 | :--- | :--- |
@@ -137,7 +155,7 @@ the frontend can render navigation / confirm a route exists before calling it.
 {
   "status": "success",
   "project": "khudaferin",
-  "api_version": "3.1.0",
+  "api_version": "3.2.0",
   "documentation": "/docs",
   "openapi_spec": "/openapi.json",
   "routes": [ {"method": "GET", "path": "/api/v1/health", "methods": ["GET"]}, ... ]
@@ -152,11 +170,11 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
 {
   "server_status": "ONLINE",
   "project": "khudaferin",
-  "api_version": "3.1.0",
+  "api_version": "3.2.0",
   "region_coverage": "Caspian Sea Basin (EPSG:4326)",
   "storage_backend": "PostgreSQL",
   "active_models": {
-    "slick_detection": "not_available",
+    "slick_detection": "dark-patch-3",               // name and version of the method
     "drift_forecast": "not_available",
     "cleanup_priority": "not_available"
   },
@@ -313,6 +331,8 @@ positions are approximate and not yet checked against an official source.
     "incidents":0,"forecast_frames":0,"anomaly_masks":0,"risk_scores":0,
     "energy_impacts":0,"infrastructure_assets":21,"heatmap_cells":0,
     "radar_images":0,
+    "images_checked":0,"checks_waiting":0,"checks_failed":0,  // the search for possible slicks
+    "possible_slicks":0,                                      // dark patches in all checked images, not confirmed
     "weather_records":6,"max_priority_score":0,
     "incidents_by_type": {},
     "total_maintenance_savings_usd":null,
@@ -391,8 +411,9 @@ Collects weather only.
 ```jsonc
 { "scene_id": "<satellite image id>", "latitude": 40.4, "longitude": 50.3 }
 ```
-All fields are optional. `latitude` and `longitude` outside `±90` / `±180` give `422`.
-Answers `404` for every image until detection is built.
+All fields are optional. `latitude` and `longitude` outside `±90` / `±180` give `422`, and are not used otherwise.
+The answer is the same as that of `GET /api/v1/images/{image_id}`, see 3.9. It is `404` for an image that is unknown,
+or was not checked yet, or could not be checked.
 
 ---
 
@@ -403,7 +424,8 @@ Answers `404` for every image until detection is built.
 data is. There are about three new images a day. The picture itself is not in the answer.
 
 **Query params (all optional):**
-- `status`: `waiting`, `fetching`, `stored` or `failed`
+- `status` of the download: `waiting`, `fetching`, `stored` or `failed`
+- `result` of the search: `possible_slicks`, `nothing_found`, `not_reliable` or `failed`
 - `from`, `to`: limits for `captured_at`, as a day (`2025-08-16`) or a time (`2025-08-16T12:00:00Z`). `from` is
   included, `to` is not. Without a zone they count as UTC.
 - `limit`: default 100, max 1000
@@ -424,15 +446,63 @@ data is. There are about three new images a day. The picture itself is not in th
       "reason": null,                          // why the last attempt failed
       "sea_area_km2": 25369.9,                 // watched sea inside the image's outline
       "valid_share": 0.97,                     // 0..1, how much of that sea the image really shows. null until stored
-      "checked_for_oil": false                 // always false for now
+      "checked_for_oil": true,                 // true when "check" has a result
+      "check": {                               // null until the image is stored
+        "state": "done",                       // waiting | checking | done | failed
+        "result": "possible_slicks",           // possible_slicks | nothing_found | not_reliable | failed, null before
+        "reason": null,                        // why the last try failed or has to wait
+        "possible_slick_count": 2,
+        "checkable_share": 0.55,               // 0..1, how much of the watched sea in the image could be judged
+        "left_out": {                          // the rest of it, and why
+          "shore": 0.02,                       // closer than 3 km to the shore, or right beside new dry land
+          "ice": 0.0,
+          "wind": 0.0,                         // under 2 or over 12 m/s
+          "calm_water": 0.40,                  // so calm that everything looks dark, or a dark area too large for a slick
+          "no_data": 0.03                      // the image shows nothing there
+        },
+        "wind_low_ms": 3.1, "wind_high_ms": 5.2,
+        "weather_source": "NOAA GFS, run of 2025-08-16 00:00 UTC, hour 3",
+        "detector": "dark-patch-3",            // name and version of the method
+        "checked_at": "2025-08-16T04:05:30Z"
+      }
     }
   ]
 }
 ```
-The values only show the format. A `failed` image has been tried five times and is given up.
+The values only show the format. An image with `status` `failed` has been tried five times and is given up.
+
+How to show the result:
+
+| `result` | Meaning | Text for the user |
+| :--- | :--- | :--- |
+| `possible_slicks` | At least one dark patch that could be oil | "Possible slicks, not confirmed" |
+| `nothing_found` | No dark patch, and at least half of the sea could be judged | "Nothing found", together with `checkable_share` |
+| `not_reliable` | No dark patch, but more than half of the sea could not be judged | "Could not be judged", with the largest part of `left_out` |
+| `failed` | The search failed three times, or the weather was missing for two days | "Not checked", with `reason` |
+
+Thin oil, oil under 1 km², wider than 6 km, close to the shore, or in very calm water is not found. So `nothing_found`
+does not mean that the sea is clean.
 
 #### `GET /api/v1/images/{image_id}`
-**Purpose:** one image: `{ "status": "success", "image": { ... } }`, or `404`.
+**Purpose:** one image and the possible slicks in it, or `404`.
+```jsonc
+{
+  "status": "success",
+  "image": { /* as in the list */ },
+  "possible_slicks": [                         // the highest score first. null if the image was not checked
+    {
+      "patch_id": 17,                          // stays the same as long as the image is not checked again
+      "outline": { "type": "MultiPolygon", "coordinates": [ ... ] },   // GeoJSON, longitude first
+      "centre_lat": 41.81, "centre_lon": 51.08,
+      "area_km2": 27.8,
+      "length_km": 26.0,                       // corner to corner of the box around it
+      "contrast_db": 3.5,                      // how much darker than the sea around it
+      "wind_ms": 4.5,                          // wind there at that hour
+      "score": 89                              // 0..100, for sorting. It is not a chance of being oil
+    }
+  ]
+}
+```
 
 ---
 
@@ -444,6 +514,7 @@ The values only show the format. A `failed` image has been tried five times and 
 2. **Map layers recommended:**
    - Incident markers ← `/api/v1/incidents` (and `/incidents/{id}` for popups)
    - Asset icons ← `/api/v1/assets`
+   - Possible slicks ← `possible_slicks[].outline` in `/images/{image_id}`. Draw them unlike confirmed incidents.
    - "Last satellite image" badge ← `images.last_stored.captured_at` in `/health`
    - Drift animation, regional heat overlay and weekly anomalies: hide them or show the `reason` for now
 3. **Live-ish dashboards:**
@@ -463,6 +534,7 @@ The values only show the format. A `failed` image has been tried five times and 
 |---|---|---|
 | `priority_score` | global urgency score | 0..100 (higher=more urgent, sort desc) |
 | `risk_score` (oil) | per-asset risk | 0..100 |
+| `score` (possible slick) | sorts the patches of an image, not a chance of being oil | 0..100 |
 | `threat_level` | TEXT | LOW/MODERATE/HIGH/CRITICAL |
 | `urgency_classification` | TEXT label | free text control |
 | `coordinates_*` | WGS84 (EPSG:4326) | decimal degrees |
@@ -484,7 +556,7 @@ GET  /api/v1/incidents/{id}/risk             404 while there are no incidents
 GET  /api/v1/energy-impact
 GET  /api/v1/oil-gas/risk?country=&category=&limit=
 GET  /api/v1/stats
-GET  /api/v1/images?status=&from=&to=&limit=
+GET  /api/v1/images?status=&result=&from=&to=&limit=
 GET  /api/v1/images/{image_id}               404 for an unknown image
 GET  /api/v1/trends/sea-level
 GET  /api/v1/trends
@@ -493,7 +565,7 @@ GET  /api/v1/timeline
 GET  /api/v1/weather
 GET  /api/v1/forecast/trajectory/{id}        404 for now
 GET  /api/v1/heatmap/grid
-POST /api/v1/detect/segment   {}             404 for now
+POST /api/v1/detect/segment   {}             404 without the id of a checked image
 POST /api/v1/admin/refresh                   401 without the key, 503 if no key is set
 POST /api/v1/admin/weather                   401 without the key, 503 if no key is set
 ```

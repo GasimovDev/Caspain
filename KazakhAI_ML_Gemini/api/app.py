@@ -26,6 +26,7 @@ for p in (str(project_root), str(project_root / "src")):
 
 from api.auth import require_admin_key  # noqa: E402
 from api.responses import not_available  # noqa: E402
+from src.detection.detector import DETECTOR  # noqa: E402
 from src.storage.db import open_database  # noqa: E402
 from src.worker import MONTHLY_UNITS, REFRESH_EVERY  # noqa: E402
 
@@ -95,7 +96,32 @@ def _image_answer(row: Dict[str, Any]) -> Dict[str, Any]:
         "reason": row["last_error"],
         "sea_area_km2": row["sea_area_km2"],
         "valid_share": row["valid_share"],
-        "checked_for_oil": False,  # comes with the detector
+        "checked_for_oil": row["check_state"] == "done",
+        "check": _check_answer(row),
+    }
+
+
+def _check_answer(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What the search for possible slicks found out about an image. None before it is stored."""
+    if row["check_state"] is None:
+        return None
+    return {
+        "state": row["check_state"],
+        "result": "failed" if row["check_state"] == "failed" else row["result"],
+        "reason": row["check_error"],
+        **{key: row[key] for key in ("possible_slick_count", "checkable_share", "left_out", "wind_low_ms",
+                                     "wind_high_ms", "weather_source", "detector", "checked_at")},
+    }
+
+
+def _image_with_slicks(row: Dict[str, Any]) -> Dict[str, Any]:
+    """One image and the patches that could be oil. They are None if it was not checked."""
+    checked = row["check_state"] == "done"
+    return {
+        "status": "success",
+        "image": _image_answer(row),
+        "possible_slicks": [{key: value for key, value in patch.items() if key != "image_id"}
+                            for patch in _get_db().patches_of(row["image_id"])] if checked else None,
     }
 
 
@@ -118,7 +144,7 @@ def _worker_is_alive(last_loop_at: Optional[datetime]) -> bool:
     return last_loop_at is not None and datetime.now(timezone.utc) - last_loop_at < WORKER_SILENT_AFTER
 
 
-API_VERSION = "3.1.0"
+API_VERSION = "3.2.0"
 
 # Initialize core FastAPI server app
 app = FastAPI(
@@ -170,7 +196,7 @@ def check_health() -> Dict[str, Any]:
         "region_coverage": "Caspian Sea Basin (EPSG:4326)",
         "storage_backend": "PostgreSQL",
         "active_models": {
-            "slick_detection": "not_available",
+            "slick_detection": DETECTOR,
             "drift_forecast": "not_available",
             "cleanup_priority": "not_available",
         },
@@ -215,8 +241,10 @@ def list_images(
     start: Optional[datetime] = Query(default=None, alias="from", description="Taken at this time or later."),
     end: Optional[datetime] = Query(default=None, alias="to", description="Taken before this time."),
     limit: int = Query(default=100, ge=1, le=1000),
+    result: Optional[Literal["possible_slicks", "nothing_found", "not_reliable", "failed"]] = Query(
+        default=None, description="What the search for possible slicks found."),
 ) -> Dict[str, Any]:
-    rows = _get_db().images(status_filter, _utc(start), _utc(end), limit)
+    rows = _get_db().images(status_filter, _utc(start), _utc(end), limit, result)
     return {
         "status": "success",
         "data_type": "radar_images",
@@ -225,12 +253,12 @@ def list_images(
     }
 
 
-@app.get("/api/v1/images/{image_id}", summary="One radar image")
+@app.get("/api/v1/images/{image_id}", summary="One radar image and the possible slicks in it")
 def get_image(image_id: str) -> Dict[str, Any]:
     row = _get_db().image(image_id)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Image {image_id} not found.")
-    return {"status": "success", "image": _image_answer(row)}
+    return _image_with_slicks(row)
 
 
 # ===========================================================================
@@ -477,4 +505,7 @@ def get_regional_heatmap() -> Dict[str, Any]:
 
 @app.post("/api/v1/detect/segment", summary="Stored detection result for one satellite image")
 def get_detection_result(payload: SegmentRequest) -> Dict[str, Any]:
-    raise HTTPException(status_code=404, detail=f"Image {payload.scene_id} has not been checked.")
+    row = _get_db().image(payload.scene_id)
+    if row is None or row["check_state"] != "done":
+        raise HTTPException(status_code=404, detail=f"Image {payload.scene_id} has not been checked.")
+    return _image_with_slicks(row)

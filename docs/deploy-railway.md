@@ -7,7 +7,7 @@ The backend is four parts in one Railway project:
 | Database | Railway's PostgreSQL. Holds everything except the image files. |
 | Bucket | Railway's file storage. Holds the radar images, at most 4.4 GB more each month. |
 | `api` | A service built from this repo. Answers the frontend. |
-| `worker` | A second service from the same repo with another start command. Fetches images and weather. |
+| `worker` | A second service from the same repo with another start command. Fetches images and weather, and looks for possible slicks. |
 
 Do the steps in this order. Everything is set on the Railway website, because Railway
 supports `railway.toml` files only until 1 January 2027, and only for older services
@@ -95,6 +95,8 @@ Press **Deploy**, wait a few minutes and open `https://<your address>/api/v1/hea
 | `images.last_search_at` | A time in the last 30 minutes | The catalogue cannot be reached. See `images.last_error`. |
 | `images.waiting` | Goes down over the first hour | See `images.last_error`. It names a wrong login, a bucket problem, a used-up quota or a service that is away. The worker goes on by itself once that is solved. |
 | `images.failed` | 0 | These images were tried five times and given up. `/api/v1/images?status=failed` says why. Step 7 tries them again. |
+| `database_counts.checks_waiting` | Goes down to 0 | The search for possible slicks waits for the wind, which comes a few hours after the image at the latest. `/api/v1/images` gives the reason for each image. |
+| `database_counts.checks_failed` | 0 | These images could not be looked through. `/api/v1/images?result=failed` says why. Step 7 tries them again. |
 | `database_counts.weather_records` | Above 0 | The weather service cannot be reached. Read the worker's logs. |
 
 `images.last_error` keeps the latest problem even after it is solved, so look at its time.
@@ -106,7 +108,7 @@ The first start fetches the images of the last two to three days. After that the
 
 ## 7. Fetch a past period
 
-This also gives images that were given up a new chance. It needs the [Railway CLI](https://docs.railway.com/cli) on
+This also looks for possible slicks in it, and gives images that were given up a new chance. It needs the [Railway CLI](https://docs.railway.com/cli) on
 your computer, a program for the terminal. Set it up once:
 
 ```bash
@@ -129,7 +131,8 @@ It uses the same monthly quota as the new images.
 - Copernicus is free up to 10,000 processing units a month. The worker stops at 9,000 and goes on the next month.
   New images need about 6,500.
 - Railway's Hobby plan costs $5 a month and includes $5 of use. In a test the worker needed 125 MB of memory while
-  waiting and up to 300 MB while storing an image, and the API about 115 MB. With the database that is roughly $4 to
+  waiting, up to 300 MB while storing an image and up to 600 MB for a few seconds while looking through one, and the
+  API about 125 MB. Give the worker a limit of at least 1 GB. With the database that is roughly $4 to
   $5 a month at the prices of December 2026. Files cost $0.015 per GB a month, so a year of images adds less than $1
   a month. See [Railway's prices](https://railway.com/pricing). An
   [email alert](https://docs.railway.com/pricing/cost-control) warns you before it gets expensive. A hard limit also

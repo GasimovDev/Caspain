@@ -34,7 +34,8 @@ def test_detection_does_not_invent_oil(client):
 
 def test_health_makes_no_accuracy_claim(client):
     body = client.get("/api/v1/health").json()
-    assert set(body["active_models"].values()) == {"not_available"}
+    assert body["active_models"] == {"slick_detection": "dark-patch-3", "drift_forecast": "not_available",
+                                     "cleanup_priority": "not_available"}
     assert "IoU" not in str(body) and "streamed_checkpoints" not in body
 
 def test_dollar_values_are_null(client):

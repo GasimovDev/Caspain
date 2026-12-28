@@ -12,6 +12,8 @@ import psycopg
 import pytest
 
 import src.worker as worker_module
+from src.detection.check import CheckError, CheckResult, check_image
+from src.detection.conditions import WeatherNotReady
 from src.images.catalogue import CatalogueError, CatalogueImage, Found
 from src.images.files import FileError, SavedFile
 from src.images.radar import FetchResult, LoginError, RadarError, ServiceError
@@ -37,10 +39,11 @@ class World:
         self.radar_problem = self.catalogue_problem = self.files_problem = self.refresh_problem = None
         self.refreshes = self.unreadable = 0
         self.radar_problem_with, self.content = None, b"pixels of "
+        self.checked, self.check_problem = [], None
 
     def worker(self):
         return Worker(self.db, clock=lambda: self.now, find=self.find, fetch=self.fetch,
-                      check_files=self.check_files, refresh=self.refresh)
+                      check_files=self.check_files, refresh=self.refresh, check=self.check)
 
     def find(self, start, end):
         self.windows.append((start, end))
@@ -58,6 +61,13 @@ class World:
     def check_files(self):
         if self.files_problem:
             raise self.files_problem
+
+    def check(self, image):
+        self.checked.append(image["image_id"])
+        if self.check_problem:
+            raise self.check_problem
+        return CheckResult(result="nothing_found", checkable_share=0.9, left_out={"ice": 0.1}, wind_low_ms=3,
+                           wind_high_ms=7, weather_source="a weather model", detector="test-1")
 
     def refresh(self, db):
         self.refreshes += 1
@@ -338,6 +348,102 @@ def test_same_problem_is_logged_once(world, caplog):
         world.now += HOUR
     assert sum("no bucket" in r.getMessage() for r in caplog.records) == 1
 
+def test_stored_image_is_checked_in_the_same_round(world, db):
+    world.catalogue = [picture(1)]
+    world.worker().tick()
+    assert db.image(picture(1).image_id)["status"] == "stored" and world.checked == [picture(1).image_id]
+    assert db.count_checks() == {"done": 1}
+
+def test_one_check_in_each_round(world):
+    world.catalogue = [picture(1), picture(2)]
+    worker = world.worker()
+    worker.tick()
+    assert (len(world.fetched), len(world.checked)) == (1, 1)
+    worker.tick()
+    assert (len(world.fetched), len(world.checked)) == (2, 2)
+    assert worker.tick() is False and len(world.checked) == 2
+
+def test_failing_check_never_stops_downloads(world, db):
+    world.catalogue, world.check_problem = [picture(n) for n in (1, 2, 3)], CheckError("The stored file has changed")
+    worker = world.worker()
+    work(worker)
+    assert len(world.fetched) == 3 and db.count_images() == {"stored": 3} and len(world.checked) == 3
+    for wait, tried in ((9 * MINUTE, 3), (MINUTE, 6), (HOUR, 9), (99 * HOUR, 9)):     # three attempts for each
+        world.now += wait
+        work(worker)
+        assert len(world.checked) == tried
+    assert db.count_checks() == {"failed": 3}
+    assert "could not be checked: The stored file has changed" in db.worker_status()["last_error"]
+
+def test_unexpected_error_in_a_check_leaks_nothing(world, db):
+    world.catalogue, world.check_problem = [picture(1)], ValueError("secret detail")
+    work(world.worker())
+    assert db._one("SELECT last_error FROM image_checks")["last_error"] == "Unexpected error: ValueError"
+
+def test_check_waits_for_late_weather(world, db):
+    world.catalogue, world.check_problem = [picture(1), picture(2)], WeatherNotReady("The weather is not there yet")
+    worker = world.worker()
+    work(worker)
+    assert db.count_checks() == {"waiting": 2} and len(world.checked) == 2
+    assert db.worker_status()["last_error"] is None        # nothing is wrong yet
+    for _ in range(5):
+        world.now += HOUR
+        work(worker)
+    world.check_problem = None
+    world.now += HOUR
+    work(worker)
+    assert db.count_checks() == {"done": 2}
+
+def test_check_without_weather_for_two_days_is_given_up(world, db):
+    world.catalogue, world.check_problem = [picture(1)], WeatherNotReady("The weather is not there yet")
+    worker = world.worker()
+    work(worker)
+    world.now += 49 * HOUR
+    work(worker)
+    assert db.count_checks() == {"failed": 1}
+    assert "could not be checked: The weather is not there yet" in db.worker_status()["last_error"]
+
+def test_checks_go_on_while_copernicus_is_away(world, db):
+    db.add_images([picture(1)])
+    db.image_stored(db.claim_image(START), SavedFile("k", "s", 1), FetchResult(units_spent=1, valid_share=1), START)
+    world.catalogue, world.radar_problem = [picture(2)], ServiceError("Copernicus answered HTTP 503")
+    work(world.worker())
+    assert world.checked == [picture(1).image_id] and db.count_checks() == {"done": 1}
+
+def test_bucket_that_is_away_uses_up_no_check(world, db):
+    world.catalogue = [picture(1)]
+    db.add_images(world.catalogue)
+    db.image_stored(db.claim_image(START), SavedFile("k", "s", 1), FetchResult(units_spent=1, valid_share=1), START)
+    world.files_problem = FileError("The storage bucket did not accept the request: 503")
+    worker = world.worker()
+    for _ in range(20):
+        assert worker.tick() is False
+        world.now += MINUTE
+    assert world.checked == [] and db.count_checks() == {"waiting": 1}
+    assert db.worker_status()["last_error"] == "The storage bucket did not accept the request: 503"
+    world.files_problem = None
+    work(worker)
+    assert db.count_checks() == {"done": 1}
+
+def test_stopped_check_is_picked_up_again(world, db):
+    world.catalogue, world.check_problem = [picture(1)], worker_module.Stopped()
+    with pytest.raises(worker_module.Stopped):
+        world.worker().tick()
+    assert db.count_checks() == {"waiting": 1}
+    assert db._one("SELECT attempts FROM image_checks")["attempts"] == 0
+
+def test_normal_worker_uses_the_real_check(db):
+    assert Worker(db)._check is check_image
+
+def test_past_period_is_also_checked(world, db):
+    old = datetime(2025, 8, 16, 2, tzinfo=timezone.utc)
+    world.catalogue = [picture(1, old), picture(2, old)]
+    db.add_images([picture(5)])
+    db.image_stored(db.claim_image(START), SavedFile("k", "s", 1), FetchResult(units_spent=1, valid_share=1), START)
+    world.worker().run_period(old, old + 24 * HOUR)
+    assert sorted(world.checked) == [picture(1).image_id, picture(2).image_id]     # not the one of today
+    assert db.count_checks((old, old + 24 * HOUR)) == {"done": 2}
+
 def test_past_period_is_fetched_once(world, db):
     old = datetime(2025, 8, 16, 2, tzinfo=timezone.utc)
     world.catalogue = [picture(1, old), picture(2, old)]
@@ -373,6 +479,15 @@ def test_past_period_also_takes_downloads_that_died(world, db):
     ({"stored": 2, "failed": 1}, None, "Some images were given up. The reasons are in /api/v1/images?status=failed.")])
 def test_command_says_what_is_missing(counts, problem, expected):
     assert worker_module.what_is_missing(counts, problem) == expected
+
+@pytest.mark.parametrize("checks,expected", [
+    ({"done": 3}, None),
+    ({"done": 2, "waiting": 1}, "Some images could not be checked yet. The running worker or the same command does "
+     "it later."),
+    ({"done": 2, "checking": 1}, "The running worker is still checking some of these images."),
+    ({"done": 2, "failed": 1}, "Some images could not be checked. The reasons are in /api/v1/images.")])
+def test_command_says_which_checks_are_missing(checks, expected):
+    assert worker_module.what_is_missing({"stored": 3}, None, checks) == expected
 
 @pytest.mark.parametrize("arguments", [["--from", "2025-08-16"], ["--from", "2025-08-18", "--to", "2025-08-16"],
                                        ["--from", "yesterday", "--to", "2025-08-16"]])
