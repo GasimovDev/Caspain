@@ -26,6 +26,11 @@ class ReviewError(Exception):
         self.status = status
 
 
+def no_such_find(patch_id: int) -> str:
+    return (f"There is no find {patch_id}. If you had it open, its image was looked through again and the find was "
+            "replaced. Load the list again.")
+
+
 def review(db: Database, patch_id: int, reviewer: str, answer: str, note: Optional[str],
            incident_id: Optional[str], now: datetime) -> Dict[str, Any]:
     """Stores one answer, and brings the incidents that it touches up to date.
@@ -43,8 +48,7 @@ def review(db: Database, patch_id: int, reviewer: str, answer: str, note: Option
     with db.transaction(lock=LOCK_REVIEW):
         find = db.candidate(patch_id)
         if find is None:
-            raise ReviewError(404, f"There is no find {patch_id}. If you had it open, its image was looked through "
-                                   "again and the find was replaced. Load the list again.")
+            raise ReviewError(404, no_such_find(patch_id))
         belongs_to = None
         if answer == "oil":
             belongs_to = _incident_for(db, find, incident_id)
