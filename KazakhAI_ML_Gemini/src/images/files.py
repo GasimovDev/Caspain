@@ -37,8 +37,10 @@ def _bucket() -> Optional[Tuple[Any, str]]:
     name = os.environ.get("BUCKET", "").strip()
     if not name:
         return None
-    # Bucket services other than Amazon's do not all know the newer checksum headers.
+    # Railway wants the bucket's name in the host name, and like other services outside
+    # Amazon it may not know the newer checksum headers.
     config = Config(connect_timeout=10, read_timeout=60, retries={"mode": "standard", "max_attempts": 3},
+                    s3={"addressing_style": "virtual"},
                     request_checksum_calculation="when_required", response_checksum_validation="when_required")
     client = boto3.client(
         "s3", config=config, endpoint_url=os.environ.get("ENDPOINT") or None,
@@ -77,7 +79,7 @@ def check() -> None:
     bucket = _bucket()
     try:
         if bucket:
-            bucket[0].head_bucket(Bucket=bucket[1])
+            bucket[0].list_objects_v2(Bucket=bucket[1], MaxKeys=1)
         else:
             _local_path("").mkdir(parents=True, exist_ok=True)
     except (BotoCoreError, ClientError) as exc:

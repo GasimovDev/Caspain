@@ -71,3 +71,11 @@ def test_unreachable_bucket_does_not_show_the_key(tmp_path, monkeypatch):
     with pytest.raises(files.FileError) as failure:
         files.save(file(tmp_path, b"x"), "radar/A.tif")
     assert "s3cret" not in str(failure.value) and "test-id" not in str(failure.value)
+
+def test_bucket_name_goes_into_the_host_name(monkeypatch):
+    for name, value in {"BUCKET": "caspian", "ENDPOINT": "https://t3.storageapi.dev", "REGION": "auto",
+                        "ACCESS_KEY_ID": "test-id", "SECRET_ACCESS_KEY": "test-secret"}.items():
+        monkeypatch.setenv(name, value)
+    client, bucket = files._bucket()
+    address = client.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": "radar/A.tif"})
+    assert address.startswith("https://caspian.t3.storageapi.dev/radar/A.tif?")

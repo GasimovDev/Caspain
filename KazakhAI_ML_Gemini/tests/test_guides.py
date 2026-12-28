@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 import pytest
 
@@ -20,3 +21,24 @@ def test_frontend_guide_uses_the_real_values(client):
     assert {c.strip() for c in line.split("//")[1].split("|")} == {_inspection_priority(s) for s in (0, 30, 50, 90)}
     assert '"storage_backend"' in text
     assert '"infrastructure_assets":%d,' % len(client.get("/api/v1/assets").json()["assets"]) in text
+
+def test_every_setting_is_in_the_guides():
+    root = REPO / "KazakhAI_ML_Gemini"
+    code = "".join(p.read_text(encoding="utf-8") for d in ("api", "src", "run.py")
+                   for p in ([root / d] if d.endswith(".py") else (root / d).rglob("*.py")))
+    settings = set(re.findall(r'environ(?:\.get\(|\[)"([A-Z_]+)"', code))
+    assert {"DATABASE_URL", "BUCKET", "CDSE_CLIENT_SECRET"} <= settings
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    hosting = (REPO / "docs" / "deploy-railway.md").read_text(encoding="utf-8")
+    assert [s for s in sorted(settings) if f"`{s}`" not in readme] == []
+    only_local = {"PORT", "IMAGE_DIR"}  # Railway sets the port, and a bucket replaces the folder
+    assert [s for s in sorted(settings - only_local) if f"`{s}`" not in hosting] == []
+
+def test_frontend_guide_describes_an_image(client, db):
+    text = (REPO / "frontend_integ.md").read_text(encoding="utf-8")
+    from test_images_api import DAY, add
+    add(db, "X", DAY)
+    for field in client.get("/api/v1/images/X").json()["image"]:
+        assert f'"{field}"' in text
+    assert client.get("/api/v1/health").json()["api_version"] == "3.1.0"
+    assert '"api_version": "3.1.0"' in text and "What changed in 3.1.0" in text

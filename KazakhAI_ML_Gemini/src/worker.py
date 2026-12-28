@@ -96,7 +96,7 @@ class Worker:
         self._db.retry_failed(start, end)
         while self._download_next(period=(start, end)):
             pass
-        return self._db.count_images(start, end)
+        return self._db.count_images((start, end))
 
     def _report(self, problem: str) -> None:
         """Shows a problem in the API. The log gets it once, not every minute."""

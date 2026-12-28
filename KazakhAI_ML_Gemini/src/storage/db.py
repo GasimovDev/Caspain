@@ -271,9 +271,10 @@ class Database:
         self._run("UPDATE images SET status = 'waiting', attempts = 0, next_try_at = NULL "
                   "WHERE status = 'failed' AND captured_at >= %s AND captured_at < %s", (start, end))
 
-    def count_images(self, start: datetime, end: datetime) -> Dict[str, int]:
-        rows = self._all("SELECT status, count(*) AS count FROM images "
-                         "WHERE captured_at >= %s AND captured_at < %s GROUP BY status ORDER BY status", (start, end))
+    def count_images(self, period: Optional[Period] = None) -> Dict[str, int]:
+        condition = "WHERE captured_at >= %s AND captured_at < %s" if period else ""
+        rows = self._all(f"SELECT status, count(*) AS count FROM images {condition} "
+                         "GROUP BY status ORDER BY status", period or ())
         return {row["status"]: row["count"] for row in rows}
 
     def worker_status(self) -> Dict[str, Any]:
@@ -316,6 +317,20 @@ class Database:
     def image(self, image_id: str) -> Optional[Dict[str, Any]]:
         return self._one("SELECT * FROM images WHERE image_id = %s", (image_id,))
 
+    def images(self, status: Optional[str], start: Optional[datetime], end: Optional[datetime],
+               limit: int) -> List[Dict[str, Any]]:
+        """Images by capture time, newest first. A filter that is None is not applied."""
+        conditions, params = ["TRUE"], []
+        for condition, value in (("status = %s", status), ("captured_at >= %s", start), ("captured_at < %s", end)):
+            if value is not None:
+                conditions.append(condition)
+                params.append(value)
+        return self._all(f"SELECT * FROM images WHERE {' AND '.join(conditions)} "
+                         "ORDER BY captured_at DESC, image_id LIMIT %s", [*params, limit])
+
+    def last_stored_image(self) -> Optional[Dict[str, Any]]:
+        return self._one("SELECT * FROM images WHERE status = 'stored' ORDER BY captured_at DESC LIMIT 1")
+
     def units_this_month(self, now: datetime) -> float:
         """Copernicus processing units spent on images whose last download began this month (UTC)."""
         return self._one("SELECT coalesce(sum(units_spent), 0) AS units FROM images "
@@ -328,6 +343,7 @@ class Database:
             "(SELECT count(*) FROM risk_scores) AS risk_scores, "
             "(SELECT count(*) FROM infrastructure) AS infrastructure_assets, "
             "(SELECT count(*) FROM weather_history) AS weather_records, "
+            "(SELECT count(*) FROM images WHERE status = 'stored') AS radar_images, "
             "(SELECT coalesce(max(priority_score), 0) FROM incidents) AS max_priority_score")
         by_type = self._all("SELECT pollution_type, count(*) AS count FROM incidents GROUP BY pollution_type")
         return {

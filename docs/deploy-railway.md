@@ -1,0 +1,112 @@
+# Put the backend on Railway
+
+The backend is four parts in one Railway project:
+
+| Part | What it is |
+| :--- | :--- |
+| Database | Railway's PostgreSQL. Holds everything except the image files. |
+| Bucket | Railway's file storage. Holds the radar images, at most 4.4 GB more each month. |
+| `api` | A service built from this repo. Answers the frontend. |
+| `worker` | A second service from the same repo with another start command. Fetches images and weather. |
+
+Do the steps in this order. Everything is set on the Railway website, because Railway
+supports `railway.toml` files only until 1 January 2027, and only for older services
+([Railway's notice](https://docs.railway.com/reference/config-as-code)). Railway keeps your changes as a
+draft until you press **Deploy**. Its buttons may be named a little differently by the time you read this.
+
+## 1. Before you start
+
+- A free account at [dataspace.copernicus.eu](https://dataspace.copernicus.eu), and an OAuth client made in its
+  [Sentinel Hub dashboard](https://shapps.dataspace.copernicus.eu/dashboard/) under **User settings**. It has two
+  parts, a client ID and a client secret. The secret is shown only once. Choose **Never expire**, or note the
+  date: when the client expires, new images stop coming.
+- A long random text for the admin key, in English letters and digits. A password manager can make one.
+
+Never put any of these in the repo or in a chat.
+
+## 2. Database
+
+1. Open the project and press **+ New**, then **Database**, then **PostgreSQL**.
+2. Leave its name as `Postgres`. The settings below use that name.
+3. Turn on its automatic backups.
+
+## 3. Bucket
+
+1. Press **Create**, then **Bucket**, and name it `images`. Pick the region nearest to the other services.
+   The region cannot be changed later.
+2. Nothing else to set. Buckets on Railway are private.
+
+## 4. The `api` service
+
+1. Press **+ New**, then **GitHub Repo**, and pick this repo. If you already have a service from the hackathon,
+   you can connect this repo in its settings instead. Then also delete its old `DATABASE_PATH` and `DATA_DIR`
+   variables and its volume, because nothing uses them any more.
+2. Name the service `api`. Railway finds the `Dockerfile` by itself.
+3. In **Variables**, add:
+
+   | Name | What to enter |
+   | :--- | :--- |
+   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}`, exactly like this. Railway puts the real address in. |
+   | `ADMIN_API_KEY` | Your admin key |
+   | `CORS_ORIGINS` | The address of the frontend, for example `https://example.com`. Several are separated by commas. |
+   | `REFRESH_INTERVAL_SECONDS` | Leave it out for hourly weather. If you set it, give both services the same number. |
+
+4. In **Settings**:
+   - **Healthcheck Path**: `/api/v1/health`
+   - **Start Command**: leave it empty
+   - **Restart Policy**: **Always** on a paid plan, otherwise **On Failure**
+   - Under networking, press **Generate Domain**. This is the address for the frontend.
+
+## 5. The `worker` service
+
+1. Press **+ New**, then **GitHub Repo**, and pick the same repo again. Name the service `worker`.
+2. In **Variables**, add:
+
+   | Name | What to enter |
+   | :--- | :--- |
+   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
+   | `CDSE_CLIENT_ID` | Client ID from Copernicus |
+   | `CDSE_CLIENT_SECRET` | Client secret from Copernicus |
+   | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `30`. Gives the worker time to hand back a half-finished image when it is replaced. |
+
+3. Open the bucket, then **Credentials**, then **Add to Service**, and pick `worker`. Do not choose read-only
+   access, because the worker writes files. This adds `BUCKET`,
+   `ENDPOINT`, `REGION`, `ACCESS_KEY_ID` and `SECRET_ACCESS_KEY`. Check that they have exactly these names.
+   Without `BUCKET` the worker saves images inside its own container, and they are lost at the next deployment.
+4. In **Settings**:
+   - **Start Command**: `python -m src.worker`
+   - **Healthcheck Path**: leave it empty, because the worker has no web address
+   - **Restart Policy**: **Always** on a paid plan, otherwise **On Failure**
+   - No domain, and keep it at one replica
+
+## 6. Check that it works
+
+Press **Deploy**, wait a few minutes and open `https://<your address>/api/v1/health`.
+
+| In the answer | Should be | If not |
+| :--- | :--- | :--- |
+| `background_scheduler.status` | `active` | The worker is not running. Read its logs. |
+| `images.last_search_at` | A time in the last 30 minutes | The catalogue cannot be reached. See `images.last_error`. |
+| `images.waiting` | Goes down over the first hour | See `images.last_error`. It names a wrong login, a bucket problem or a used-up quota. |
+| `database_counts.weather_records` | Above 0 | The weather service cannot be reached. Read the worker's logs. |
+
+`images.last_error` keeps the latest problem even after it is solved, so look at its time.
+
+The first start fetches the images of the last two to three days. After that there are about three a day.
+
+## 7. Fetch a past period
+
+With the [Railway CLI](https://docs.railway.com/cli/ssh) you can run a command inside the running worker. The
+`--to` day itself is not included, so this fetches 16 and 17 August:
+
+```bash
+railway ssh --service worker -- python -m src.worker --from 2025-08-16 --to 2025-08-18
+```
+
+It uses the same monthly quota as the new images.
+
+## What it costs
+
+- Copernicus is free up to 10,000 processing units a month. The worker stops at 9,000 and goes on the next month.
+  New images need about 5,500.
+- Railway charges for the running services and for storage. See [Railway's prices](https://railway.com/pricing).

@@ -22,12 +22,8 @@ pipeline/
 # Local secrets - never baked into the image
 **/.env
 **/.env.*
-**/*.db
-**/*.db-journal
-**/*.db-wal
-**/*.db-shm
 
-# The database belongs to the running server, never to the image
+# Radar images that a local worker downloaded
 KazakhAI_ML_Gemini/data/
 
 # Docs / scratch (not needed in the container)
