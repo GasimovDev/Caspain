@@ -1,11 +1,20 @@
+from datetime import datetime, timezone
+
 import pytest
 
 from src.pipeline.bootstrap import run_full_refresh
+from tests_support import store_image
 
-COMPLETE = {"incident_id": "S1-REAL-1", "status": "active", "coordinates_lat": 43.5, "coordinates_lon": 51.0,
+NOW = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+COMPLETE = {"incident_id": "S1-REAL-1", "status": "confirmed", "coordinates_lat": 43.5, "coordinates_lon": 51.0,
+            "image_id": "A", "detected_at": NOW, "confirmed_by": "reviewer-1", "confirmed_at": NOW,
             "pollution_type": "oil_hydrocarbon", "toxicity_score": 0.8, "detection_confidence": 0.7}
 FRAME = {"incident_id": "S1-REAL-1", "horizon_week": 1, "forecast_day": 2.0,
          "centroid_lat": 43.6, "centroid_lon": 51.2}
+
+@pytest.fixture(autouse=True)
+def image(db):
+    store_image(db, "A", NOW)
 
 def scores(db, incidents, frames):
     for i in incidents:

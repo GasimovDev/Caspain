@@ -332,7 +332,10 @@ positions are approximate and not yet checked against an official source.
     "energy_impacts":0,"infrastructure_assets":21,"heatmap_cells":0,
     "radar_images":0,
     "images_checked":0,"checks_waiting":0,"checks_failed":0,  // the search for possible slicks
-    "possible_slicks":0,                                      // dark patches in all checked images, not confirmed
+    "possible_slicks":0,                                      // dark patches in all checked images
+    "candidates_waiting":0,                                   // those that nobody has judged yet
+    "candidates_oil":0,"candidates_not_oil":0,"candidates_unsure":0,  // by the latest answer
+    "answered_by_two":0,"two_agree":0,                        // judged by two people or more, and how often they agree
     "weather_records":6,"max_priority_score":0,
     "incidents_by_type": {},
     "total_maintenance_savings_usd":null,
@@ -498,7 +501,9 @@ does not mean that the sea is clean.
       "length_km": 26.0,                       // corner to corner of the box around it
       "contrast_db": 3.5,                      // how much darker than the sea around it
       "wind_ms": 4.5,                          // wind there at that hour
-      "score": 89                              // 0..100, for sorting. It is not a chance of being oil
+      "score": 89,                             // 0..100, for sorting. It is not a chance of being oil
+      "state": "waiting",                      // waiting | oil | not_oil | unsure, the latest answer of a person
+      "incident_id": null                      // set when the state is "oil"
     }
   ]
 }
