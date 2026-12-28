@@ -32,7 +32,7 @@ Never put any of these in the repo or in a chat.
 
 1. Open the project and press **+ New**, then **Database**, then **PostgreSQL**.
 2. Leave its name as `Postgres`. The settings below use that name.
-3. Turn on its automatic backups.
+3. Turn on its automatic backups if you are on the Pro plan ($20 a month). The other plans have no scheduled backups.
 
 ## 3. Bucket
 
@@ -42,7 +42,9 @@ Never put any of these in the repo or in a chat.
 
 ## 4. The `api` service
 
-1. Press **+ New**, then **GitHub Repo**, and pick this repo. If you already have a service from the hackathon,
+1. Press **+ New**, then **GitHub Repo**, and pick this repo. If it is not in the list, connect your GitHub account
+   at [railway.com/verify](https://railway.com/verify) and allow this repo in
+   [Railway's GitHub app](https://github.com/apps/railway-app/installations/new). If you already have a service from the hackathon,
    you can connect this repo in its settings instead. Then also delete its old `DATABASE_PATH` and `DATA_DIR`
    variables and its volume, because nothing uses them any more.
 2. Name the service `api`. Railway finds the `Dockerfile` by itself.
@@ -96,6 +98,9 @@ Press **Deploy**, wait a few minutes and open `https://<your address>/api/v1/hea
 | `database_counts.weather_records` | Above 0 | The weather service cannot be reached. Read the worker's logs. |
 
 `images.last_error` keeps the latest problem even after it is solved, so look at its time.
+
+Railway marks every line in the logs of these programs as an error, because Python writes its log to the error
+channel. Go by the word in the line itself: `INFO`, `WARNING` or `ERROR`.
 
 The first start fetches the images of the last two to three days. After that there are about three a day.
 
