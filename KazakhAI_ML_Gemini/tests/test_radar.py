@@ -15,7 +15,7 @@ from rasterio.transform import from_bounds
 
 from src.area.area import CRS, sea_mask, sea_part
 from src.images import radar
-from src.images.radar import PROCESS_URL, TOKEN_URL, RadarError, fetch_image, to_db
+from src.images.radar import PROCESS_URL, TOKEN_URL, LoginError, RadarError, fetch_image, to_db
 
 NAME = "S1D_IW_GRDH_1SDV_20261224T142152_20261224T142225_006048_00BB48_6FD5_COG"
 ACQUISITION = NAME[:62]
@@ -231,8 +231,8 @@ def test_wrong_login_and_missing_login_are_clear(target, monkeypatch):
     class Refused(Service):
         def post(self, url, **options):
             return Answer(401, b'{"error": "invalid_client"}')
-    with pytest.raises(RadarError, match="refused CDSE_CLIENT_ID and CDSE_CLIENT_SECRET"):
+    with pytest.raises(LoginError, match="refused CDSE_CLIENT_ID and CDSE_CLIENT_SECRET"):
         fetch_image(AKTAU, target, Refused())
     monkeypatch.setenv("CDSE_CLIENT_SECRET", " ")
-    with pytest.raises(RadarError, match="CDSE_CLIENT_ID and CDSE_CLIENT_SECRET are not set"):
+    with pytest.raises(LoginError, match="CDSE_CLIENT_ID and CDSE_CLIENT_SECRET are not set"):
         fetch_image(AKTAU, target, Service())

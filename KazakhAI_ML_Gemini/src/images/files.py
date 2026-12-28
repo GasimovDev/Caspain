@@ -72,6 +72,20 @@ def _bucket_error(exc: Exception) -> FileError:
     return FileError(f"The storage bucket did not accept the request: {code}")
 
 
+def check() -> None:
+    """Raises FileError if files cannot be stored right now."""
+    bucket = _bucket()
+    try:
+        if bucket:
+            bucket[0].head_bucket(Bucket=bucket[1])
+        else:
+            _local_path("").mkdir(parents=True, exist_ok=True)
+    except (BotoCoreError, ClientError) as exc:
+        raise _bucket_error(exc) from None
+    except OSError as exc:
+        raise FileError(f"The image folder cannot be used: {type(exc).__name__}") from None
+
+
 def save(path: Path, key: str) -> SavedFile:
     """Stores a file under a key. Doing it twice is fine, replacing a file is not."""
     sha256, md5 = _digests(path)

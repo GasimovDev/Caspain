@@ -57,6 +57,13 @@ def test_missing_file_is_a_clear_error(storage):
     with pytest.raises(files.FileError, match="radar/none.tif"):
         files.open_file("radar/none.tif")
 
+def test_storage_can_be_checked_before_use(storage, monkeypatch):
+    files.check()
+    if storage == "bucket":
+        monkeypatch.setenv("BUCKET", "misspelled")
+        with pytest.raises(files.FileError):
+            files.check()
+
 def test_unreachable_bucket_does_not_show_the_key(tmp_path, monkeypatch):
     for name, value in {"BUCKET": "caspian", "ENDPOINT": "http://127.0.0.1:1", "REGION": "auto",
                         "ACCESS_KEY_ID": "test-id", "SECRET_ACCESS_KEY": "s3cret-word"}.items():

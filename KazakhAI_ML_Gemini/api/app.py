@@ -9,6 +9,7 @@ import os
 import sys
 import logging
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Any, Optional
 from contextlib import asynccontextmanager
@@ -26,16 +27,15 @@ for p in (str(project_root), str(project_root / "src")):
 from api.auth import require_admin_key  # noqa: E402
 from api.responses import not_available  # noqa: E402
 from src.storage.db import open_database  # noqa: E402
-from src.pipeline.scheduler import DEFAULT_INTERVAL_SECONDS as DEFAULT_REFRESH_INTERVAL_SECONDS  # noqa: E402
+from src.worker import REFRESH_EVERY  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
 logger = logging.getLogger("LogicAPI_Server")
 
 # --------------------------------------------------------------------------
-# Storage and background refresh
+# Storage
 # --------------------------------------------------------------------------
 _db = None
-_scheduler = None
 _db_lock = threading.Lock()
 
 def _get_db():
@@ -53,7 +53,7 @@ def _run_refresh() -> Dict[str, Any]:
 
 
 def _run_refresh_with_weather() -> Dict[str, Any]:
-    """Refresh + weather/rainfall ingestion (used by the background scheduler)."""
+    """Refresh and weather collection, as the worker does it every hour."""
     from src.ingestion.weather_ingest import ingest_weather
     result = _run_refresh()
     try:
@@ -67,26 +67,19 @@ def _run_refresh_with_weather() -> Dict[str, Any]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("Logic API starting.")
-    global _scheduler
     # Without its database the server must not start.
     db = _get_db()
-    try:
-        _run_refresh()
-        logger.info("Database ready.")
-    except Exception as exc:  # the scheduler tries again right away
-        logger.error(f"Startup refresh failed: {exc}")
-    # The first pass runs immediately and collects the weather, so a slow weather
-    # service never delays the server start.
-    from src.pipeline.scheduler import CaspianScheduler
-    _scheduler = CaspianScheduler(db, refresh_fn=lambda: _run_refresh_with_weather())
-    _scheduler.start()
+    logger.info("Logic API ready.")
     yield
-    _scheduler.stop()
-    logger.info("Background scheduler stopped.")
-    if _db is not None:
-        _db.close()
-        logger.info("Logic API shutting down - database closed.")
+    db.close()
+
+
+# The worker reports every minute, and after each download.
+WORKER_SILENT_AFTER = timedelta(minutes=15)
+
+
+def _worker_is_alive(last_loop_at: Optional[datetime]) -> bool:
+    return last_loop_at is not None and datetime.now(timezone.utc) - last_loop_at < WORKER_SILENT_AFTER
 
 
 API_VERSION = "3.0.0"
@@ -146,8 +139,8 @@ def check_health() -> Dict[str, Any]:
         },
         "database_counts": db.stats(),
         "background_scheduler": {
-            "status": "active" if _scheduler and _scheduler.is_running() else "stopped",
-            "interval_seconds": DEFAULT_REFRESH_INTERVAL_SECONDS,
+            "status": "active" if _worker_is_alive(db.worker_status()["last_loop_at"]) else "stopped",
+            "interval_seconds": int(REFRESH_EVERY.total_seconds()),
             "endpoint": "POST /api/v1/admin/refresh",
         },
     }

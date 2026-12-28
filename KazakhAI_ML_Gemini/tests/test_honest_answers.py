@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import pytest
 
@@ -49,25 +50,15 @@ def test_no_demo_ids_left_in_code():
     assert "SPILL_2026" not in code and "OBS_2026" not in code
 
 
-def test_health_reports_the_real_scheduler_state(client):
-    import api.app as app_module
-    assert client.get("/api/v1/health").json()["background_scheduler"]["status"] == "active"
-    app_module._scheduler.stop()
-    assert client.get("/api/v1/health").json()["background_scheduler"]["status"] == "stopped"
-
-
-def test_scheduler_starts_even_if_the_first_refresh_fails(database_url, monkeypatch):
-    from fastapi.testclient import TestClient
-    import api.app as app_module
-    monkeypatch.setenv("DATABASE_URL", database_url)
-    monkeypatch.setattr(app_module, "_db", None)
-
-    def broken():
-        raise RuntimeError("disk full")
-
-    monkeypatch.setattr(app_module, "_run_refresh", broken)
-    with TestClient(app_module.app) as c:
-        assert c.get("/api/v1/health").json()["background_scheduler"]["status"] == "active"
+def test_health_reports_whether_the_worker_is_alive(client, db):
+    def status():
+        return client.get("/api/v1/health").json()["background_scheduler"]["status"]
+    now = datetime.now(timezone.utc)
+    assert status() == "stopped"                 # it never ran
+    db.worker_alive(now - timedelta(minutes=14))
+    assert status() == "active"
+    db.worker_alive(now - timedelta(minutes=16))
+    assert status() == "stopped"
 
 
 def test_pipelines_that_do_not_exist_are_not_listed(client):

@@ -32,10 +32,13 @@ def db(database_url):
     database.close()
 
 @pytest.fixture
-def client(database_url, monkeypatch):
+def client(db, database_url, monkeypatch):
+    """The API on a database that the worker has already refreshed once."""
     monkeypatch.setenv("DATABASE_URL", database_url)
     monkeypatch.setenv("ADMIN_API_KEY", ADMIN_KEY)
     import api.app as app_module
+    from src.pipeline.bootstrap import run_full_refresh
+    run_full_refresh(db)
     from src.ingestion import weather_ingest
     monkeypatch.setattr(app_module, "_db", None)
     monkeypatch.setattr(weather_ingest, "_fetch_station",

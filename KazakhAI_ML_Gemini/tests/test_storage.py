@@ -94,8 +94,8 @@ def test_badly_written_address_does_not_show_the_password(monkeypatch, caplog, p
     assert "word" not in str(failure.value).replace("password", "") + caplog.text
 
 def test_units_are_counted_from_the_first_of_the_month(db):
-    assert db.units_this_month() == 0
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    assert db.units_this_month(now) == 0
     this_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     for name, started, units in (("A", this_month, 40.5), ("B", now, 60), ("C", this_month - timedelta(seconds=1), 700),
                                  ("D", None, 0)):
@@ -103,4 +103,4 @@ def test_units_are_counted_from_the_first_of_the_month(db):
             conn.execute("INSERT INTO images (image_id, platform, captured_at, capture_ended_at, footprint, "
                          "sea_area_km2, started_at, units_spent) VALUES (%s, 'x', now(), now(), '{}', 1, %s, %s)",
                          (name, started, units))
-    assert db.units_this_month() == 100.5
+    assert db.units_this_month(now) == 100.5

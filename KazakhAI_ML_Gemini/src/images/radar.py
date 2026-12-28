@@ -85,6 +85,10 @@ class RadarError(RuntimeError):
         self.units_spent = units_spent
 
 
+class LoginError(RadarError):
+    """The Copernicus login is missing or wrong. No image can be downloaded."""
+
+
 @dataclass(frozen=True)
 class FetchResult:
     units_spent: float
@@ -106,12 +110,12 @@ class _Copernicus:
         self._token: Optional[str] = None
         self.units_spent = 0.0
         if not self._id or not self._secret:
-            raise RadarError("CDSE_CLIENT_ID and CDSE_CLIENT_SECRET are not set.")
+            raise LoginError("CDSE_CLIENT_ID and CDSE_CLIENT_SECRET are not set.")
 
     def _log_in(self) -> None:
         answer = self._post(TOKEN_URL, auth=(self._id, self._secret), data={"grant_type": "client_credentials"})
         if answer.status_code in (400, 401):
-            raise RadarError("Copernicus refused CDSE_CLIENT_ID and CDSE_CLIENT_SECRET.")
+            raise LoginError("Copernicus refused CDSE_CLIENT_ID and CDSE_CLIENT_SECRET.")
         if answer.status_code != 200:
             raise self._error(answer)
         try:

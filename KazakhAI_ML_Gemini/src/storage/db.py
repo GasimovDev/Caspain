@@ -12,8 +12,9 @@ import os
 import threading
 from contextlib import contextmanager
 from dataclasses import fields
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
@@ -22,6 +23,8 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from src.images.catalogue import CatalogueImage
+from src.images.files import SavedFile
+from src.images.radar import FetchResult
 
 logger = logging.getLogger("Storage")
 
@@ -31,6 +34,13 @@ CONNECT_TIMEOUT_SECONDS = 5
 # Names for the locks that let only one service at a time do a piece of work.
 LOCK_MIGRATE = 1
 LOCK_REFRESH = 2
+
+# Waiting times after the first, second, third and fourth failed download of an image.
+# Together they cover a day without Copernicus. After the fifth failure it is given up.
+RETRY_AFTER = (timedelta(minutes=10), timedelta(hours=1), timedelta(hours=6), timedelta(hours=24))
+STUCK_AFTER = timedelta(hours=1)
+
+Period = Tuple[datetime, datetime]  # from, up to but not including
 
 
 class DatabaseError(RuntimeError):
@@ -202,6 +212,82 @@ class Database:
                                      for value in (getattr(image, c) for c in columns)]).rowcount
                 for image in images)
 
+    # ---------------------------------------------- the worker and its images
+    # A download is one attempt at one image. It is identified by the row that
+    # claim_image returned, so that a late result of an older attempt changes nothing.
+    _SAME_ATTEMPT = "WHERE image_id = %s AND status = 'fetching' AND attempts = %s"
+
+    @staticmethod
+    def _ready(now: datetime, period: Optional[Period]) -> Tuple[str, List[Any]]:
+        condition, params = "status = 'waiting' AND (next_try_at IS NULL OR next_try_at <= %s)", [now]
+        if period:
+            condition += " AND captured_at >= %s AND captured_at < %s"
+            params += period
+        return condition, params
+
+    def image_waiting(self, now: datetime, period: Optional[Period] = None) -> bool:
+        condition, params = self._ready(now, period)
+        return self._one(f"SELECT 1 FROM images WHERE {condition} LIMIT 1", params) is not None
+
+    def claim_image(self, now: datetime, period: Optional[Period] = None) -> Optional[Dict[str, Any]]:
+        """Takes the oldest waiting image for one download attempt. No other worker gets it."""
+        condition, params = self._ready(now, period)
+        return self._one(
+            "UPDATE images SET status = 'fetching', attempts = attempts + 1, started_at = %s "
+            f"WHERE image_id = (SELECT image_id FROM images WHERE {condition} "
+            "ORDER BY captured_at, image_id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *", [now, *params])
+
+    def image_stored(self, image: Dict[str, Any], saved: SavedFile, result: FetchResult, now: datetime) -> None:
+        self._run("UPDATE images SET status = 'stored', stored_at = %s, last_error = NULL, next_try_at = NULL, "
+                  "file_key = %s, file_sha256 = %s, file_bytes = %s, valid_share = %s, "
+                  f"units_spent = units_spent + %s {self._SAME_ATTEMPT}",
+                  (now, saved.key, saved.sha256, saved.bytes, result.valid_share, result.units_spent,
+                   image["image_id"], image["attempts"]))
+
+    def image_failed(self, image: Dict[str, Any], reason: str, units: float, now: datetime) -> None:
+        """Plans the next attempt, or gives the image up after the last one."""
+        last = image["attempts"] > len(RETRY_AFTER)
+        next_try = None if last else now + RETRY_AFTER[image["attempts"] - 1]
+        self._run("UPDATE images SET status = %s, next_try_at = %s, last_error = %s, "
+                  f"units_spent = units_spent + %s {self._SAME_ATTEMPT}",
+                  ("failed" if last else "waiting", next_try, reason, units, image["image_id"], image["attempts"]))
+
+    def release_image(self, image: Dict[str, Any], units: float) -> None:
+        """Puts an image back as if the attempt had not happened."""
+        self._run("UPDATE images SET status = 'waiting', attempts = attempts - 1, "
+                  f"units_spent = units_spent + %s {self._SAME_ATTEMPT}", (units, image["image_id"], image["attempts"]))
+
+    def recover_stuck(self, now: datetime) -> None:
+        """Puts back images whose worker died in the middle of a download."""
+        limit = len(RETRY_AFTER) + 1
+        self._run("UPDATE images SET next_try_at = NULL, "
+                  "status = CASE WHEN attempts >= %s THEN 'failed' ELSE 'waiting' END, "
+                  "last_error = CASE WHEN attempts >= %s THEN %s ELSE last_error END "
+                  "WHERE status = 'fetching' AND started_at < %s",
+                  (limit, limit, f"The download was interrupted {limit} times.", now - STUCK_AFTER))
+
+    def retry_failed(self, start: datetime, end: datetime) -> None:
+        """Gives images of a period that were given up a new set of attempts."""
+        self._run("UPDATE images SET status = 'waiting', attempts = 0, next_try_at = NULL "
+                  "WHERE status = 'failed' AND captured_at >= %s AND captured_at < %s", (start, end))
+
+    def count_images(self, start: datetime, end: datetime) -> Dict[str, int]:
+        rows = self._all("SELECT status, count(*) AS count FROM images "
+                         "WHERE captured_at >= %s AND captured_at < %s GROUP BY status ORDER BY status", (start, end))
+        return {row["status"]: row["count"] for row in rows}
+
+    def worker_status(self) -> Dict[str, Any]:
+        return self._one("SELECT last_loop_at, last_search_at, last_error, last_error_at FROM worker_status")
+
+    def worker_alive(self, now: datetime) -> None:
+        self._run("UPDATE worker_status SET last_loop_at = %s", (now,))
+
+    def search_done(self, now: datetime) -> None:
+        self._run("UPDATE worker_status SET last_search_at = %s", (now,))
+
+    def worker_problem(self, problem: str, now: datetime) -> None:
+        self._run("UPDATE worker_status SET last_error = %s, last_error_at = %s", (problem, now))
+
     # ------------------------------------------------------------------- read
     def all_incidents(self) -> List[Dict[str, Any]]:
         return self._all("SELECT * FROM incidents ORDER BY priority_score DESC NULLS LAST, "
@@ -230,10 +316,10 @@ class Database:
     def image(self, image_id: str) -> Optional[Dict[str, Any]]:
         return self._one("SELECT * FROM images WHERE image_id = %s", (image_id,))
 
-    def units_this_month(self) -> float:
+    def units_this_month(self, now: datetime) -> float:
         """Copernicus processing units spent on images whose last download began this month (UTC)."""
         return self._one("SELECT coalesce(sum(units_spent), 0) AS units FROM images "
-                         "WHERE started_at >= date_trunc('month', now())")["units"]
+                         "WHERE started_at >= date_trunc('month', %s::timestamptz)", (now,))["units"]
 
     def stats(self) -> Dict[str, Any]:
         counts = self._one(

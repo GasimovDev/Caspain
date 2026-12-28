@@ -1,5 +1,4 @@
 import io, json, threading
-from fastapi.testclient import TestClient
 from src.ingestion import weather_ingest as w
 
 GOOD = {"wind_speed_10m": 6.5, "wind_direction_10m": 120,
@@ -41,13 +40,5 @@ def test_api_can_read_while_weather_is_slow(db, monkeypatch):
     w.ingest_weather(db)
     assert finished == [True] * 6
 
-def test_startup_does_not_wait_for_weather(database_url, monkeypatch):
-    import api.app as app_module
-    threads = []
-    monkeypatch.setenv("DATABASE_URL", database_url)
-    monkeypatch.setattr(app_module, "_db", None)
-    monkeypatch.setattr(w, "_fetch_station", lambda lat, lon, timeout=15:
-                        threads.append(threading.current_thread().name))
-    with TestClient(app_module.app) as c:
-        assert c.get("/api/v1/health").status_code == 200
-    assert set(threads) <= {"caspian-scheduler"}
+def test_server_start_does_not_collect_weather(client, db):
+    assert db.stats()["weather_records"] == 0

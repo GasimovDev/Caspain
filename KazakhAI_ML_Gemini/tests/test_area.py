@@ -55,3 +55,8 @@ def test_multipolygon_footprints_work():
     one = sea_part(box(50.5, 42.0, 51.0, 42.5))
     same = sea_part({"type": "MultiPolygon", "coordinates": [box(50.5, 42.0, 51.0, 42.5)["coordinates"]]})
     assert same == one
+
+def test_long_edges_follow_the_parallel():
+    # In metres the 43rd parallel is a curve. A straight line would cut off 4 km of sea at 51 E.
+    (_,), (y,) = transform("EPSG:4326", "EPSG:32639", [51.0], [43.0])
+    assert abs(sea_part(box(48, 43, 54, 43.5)).bounds[1] - (y - 2000)) < 200

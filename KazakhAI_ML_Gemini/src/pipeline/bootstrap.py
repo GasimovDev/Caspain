@@ -1,8 +1,7 @@
 """
 Prepares the operational database and recomputes what depends on stored data.
 
-Safe to call on every server start, on every scheduler pass and from the
-/admin/refresh endpoint. It never creates incidents.
+The worker calls it every hour, and so does /admin/refresh. It never creates incidents.
 """
 
 from __future__ import annotations
