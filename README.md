@@ -72,9 +72,10 @@ Radar sees a smooth place, but not what makes it smooth. So the backend also loo
 | Sentinel-2, colour photos | Oil films, algae, muddy water, ships and ice, 20 m sharp | Each place every 2 to 5 days, without clouds | A trained network, [`photo.py`](KazakhAI_ML_Gemini/src/detection/photo.py) |
 | Sentinel-3, daily maps | Chlorophyll, mud and water temperature, 500 m sharp | Once a day, without clouds | Compared with what was normal there in that month in 2025 and 2026, [`colour_map.py`](KazakhAI_ML_Gemini/src/detection/colour_map.py) |
 
-- A photo makes a find where the network sees oil or algae. A map makes a find where chlorophyll or mud is at least three times
-  the normal value, on at least 20 km² for algae and 50 km² for mud. The north and the river mouths are always muddy, so
-  mud there is no find.
+- A photo makes a find where the network sees oil, or algae in water that is normally clear. In the shallow, muddy north,
+  plants on the bottom look like a bloom, so there only the daily maps report algae.
+- A map makes a find where chlorophyll or mud is at least three times the normal value, on at least 20 km² for algae and
+  50 km² for mud. The north and the river mouths are always muddy, so mud there is no find.
 - For each find, [`kind.py`](KazakhAI_ML_Gemini/src/detection/kind.py) compares radar, photo and map of the same place within 24 hours. If a photo
   shows a type and one of the others agrees, the confidence is `high`. If they do not agree, the type is `unknown`. Radar
   alone gives oil with `low` confidence, also in muddy water, because mud does not make the sea smooth.

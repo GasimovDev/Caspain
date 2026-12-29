@@ -19,6 +19,10 @@ The results are in [the plan of the AI](../docs/superpowers/plans/2026-12-29-pol
   other outlines are the judgement of one AI.
 - **Then learn from ordinary images.** The public images show few small clouds, contrails and shallow bays. So each network is
   trained a second time, with ordinary images of the Caspian in which nobody sees oil. In them it only learns what is not oil.
+- **But not only without oil.** Our images look a little different from the public ones, because we process them ourselves.
+  When all of ours were without oil, the radar network learned to say "no oil" for anything that looks like ours, and
+  still passed the public exam. So half of the ordinary radar pieces now get a real slick from a public image pasted in. After
+  each training, look at places in the Caspian where oil is likely.
 
 ## What is here
 
@@ -57,12 +61,12 @@ for kind in oil lookalike plain; do python fetch_radar.py $kind $D/radar; done  
 python split.py $D/radar
 python radar/train.py $D/radar $D/masks $D/radar-first.pt 60 # masks: the folder Mask_oil from the same record as the oil images
 python radar/ordinary.py $D/ordinary-radar            # about 3,000 units of Copernicus, needs its login
-python radar/train.py $D/radar $D/masks $D/radar.pt 20 4 1 $D/ordinary-radar $D/radar-first.pt
+python radar/train.py $D/radar $D/masks $D/radar.pt 25 4 1 $D/ordinary-radar $D/radar-first.pt
 
 python maps/history.py $D/maps                        # about 80 units of Copernicus, needs its login
 python maps/normal.py $D/maps
 
-python export.py photo $D/photo.pt photo.onnx photo-net-1 oil_from=0.7 algae_from=0.9
+python export.py photo $D/photo.pt photo.onnx photo-net-1 oil_from=0.4 algae_from=0.8
 ```
 
 Give a new network a new name, and put its checksum into `CHECKSUMS` in

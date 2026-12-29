@@ -635,7 +635,7 @@ the same place within 24 hours:
 
 | Field | Values |
 | :--- | :--- |
-| `source` | What found it: `radar` (a dark, smooth place), `photo` (a trained network saw oil or algae) or `map` (far more chlorophyll or mud than is normal there in that month) |
+| `source` | What found it: `radar` (a dark, smooth place), `photo` (a trained network saw oil, or algae where the water is normally clear) or `map` (far more chlorophyll or mud than is normal there in that month) |
 | `likely_type` | `oil`, `algae`, `muddy_water`, or `unknown` when the sources do not agree. Algae that grow in muddy water are `algae` |
 | `type_confidence` | `high`: a photo shows the type, and radar or the map agrees. `medium`: a photo or the map shows it. `low`: only radar speaks for oil, which cannot tell it from calm water, or the map shows algae where a photo shows clean water. `null` if the type is `unknown` |
 | `type_reasons` | One to four English sentences, ready to show. With algae they also give the temperature of the water |
