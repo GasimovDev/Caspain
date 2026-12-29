@@ -150,7 +150,7 @@ smaller mistake does no harm: the detector compares each place with the sea arou
 ## Make a file smaller
 
 The detector works with pixels of 80 m, so 20 m in your file are enough. The free program
-[GDAL](https://gdal.org/en/stable/download.html) makes a file smaller. For pixels of 5 m, 25% gives 20 m:
+[GDAL](https://gdal.org/download.html) makes a file smaller. For pixels of 5 m, 25% gives 20 m:
 
 ```bash
 gdal_translate -r average -outsize 25% 25% -co TILED=YES -co COMPRESS=DEFLATE image.tif smaller.tif
