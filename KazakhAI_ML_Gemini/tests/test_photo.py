@@ -93,6 +93,26 @@ def test_other_kinds_are_no_find(look, name):
     assert result.patches == [] and result.result == "nothing_found"
 
 
+def test_beyond_the_track_the_network_gets_ordinary_sea(look):
+    """Expected: a piece that is mostly outside the track of the satellite is not judged by an invented colour.
+    With one, the network took the whole sea of such a piece for oil on two photos of Oil Rocks."""
+    class Keeps(Rule):
+        given = []
+
+        def run(self, _, asked):
+            self.given.append(asked["image"][0])
+            return super().run(_, asked)
+
+    taken = photo()
+    taken.stored[:, :, 300:] = 0
+    taken.stored[0, :, :100] = 6000                 # a bright cloud, which does not count as sea
+    taken.clear[:, 300:] = taken.clear[:, :100] = False
+    look(taken, replace(NETWORK, session=Keeps()))
+    image = Keeps.given[0]
+    assert image[:, 200, 350] == pytest.approx(image[:, 200, 200], abs=1e-6)
+    assert image[0, 200, 50] > 0.3                  # what was seen stays as it was
+
+
 def test_plants_in_the_shallow_north_are_no_bloom(look):
     """Expected: where the water is muddy on most days, plants grow on the bottom. They are no find, but the photo still shows them."""
     north = (480_000, 5_100_000, 480_000 + SIDE * 20, 5_100_000 + SIDE * 20)

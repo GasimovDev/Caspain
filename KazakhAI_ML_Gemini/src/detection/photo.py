@@ -36,18 +36,26 @@ NOT_SEEN = ("cloud",)
 SHORE_MARGIN_M = 400            # the bottom and the waves at the beach confuse the network
 SMALLEST_KM2 = 1.0
 TOGETHER_M = 300                # pieces closer than this are one find
-HARMLESS = 0.02                 # instead of pixels that were not seen
 
 
 class _Light:
-    """Gives the network one piece of a photo at a time."""
+    """Gives the network one piece of a photo at a time.
+
+    The network compares the colours in a piece with each other. So where the photo has no data, it gets the
+    middle colour of the clear sea in this piece. With an invented colour it took whole pieces for oil.
+    """
 
     def __init__(self, photo: Photo):
         self._photo = photo
         self.shape = photo.stored.shape
 
     def __getitem__(self, place: Tuple[slice, slice, slice]) -> np.ndarray:
-        return np.nan_to_num(self._photo.bands(*place[1:]), nan=HARMLESS)
+        colours, clear = self._photo.bands(*place[1:]), self._photo.clear[place[1:]]
+        for band in colours:
+            unknown = np.isnan(band)
+            if unknown.any():
+                band[unknown] = np.median(band[clear & ~unknown]) if (clear & ~unknown).any() else 0
+        return colours
 
 
 def look_through(photo: Photo, network: Network, target: Path) -> CheckResult:
