@@ -58,7 +58,7 @@ def test_finds_from_before_this_version_get_their_picture(database_url, monkeypa
                          "VALUES (%s, 'done', %s, 'x', now())", (name, result))
         conn.execute("INSERT INTO patches (image_id, outline, centre_lat, centre_lon, area_km2, length_km, contrast_db, "
                      "wind_ms, score) VALUES ('WITH', '{}', 1, 1, 1, 1, 1, 1, 1)")
-    assert db.migrate() == ["003_reviews.sql", "004_satellites.sql", "005_types.sql"]
+    assert db.migrate() == ["003_reviews.sql", "004_satellites.sql", "005_types.sql", "006_forecast.sql"]
     assert db.candidates() == []                 # nobody can judge it yet
     db.recover_stuck(NOW)
     assert db.count_checks() == {"done": 1, "waiting": 1}

@@ -251,7 +251,7 @@ def test_a_database_of_an_earlier_version_keeps_everything(database_url, monkeyp
     db._run(OLD)
     tables = ("incidents", "reviews", "patches", "patch_pictures", "images", "image_checks", "worker_status")
     before = {table: db._all(f"SELECT * FROM {table} ORDER BY 1") for table in tables}
-    assert db.migrate()[-1] == "005_types.sql"
+    assert "005_types.sql" in db.migrate()
     for table, rows in before.items():
         after = db._all(f"SELECT * FROM {table} ORDER BY 1")
         assert [{key: row[key] for key in old_row} for row, old_row in zip(after, rows)] == rows and len(after) == len(rows)

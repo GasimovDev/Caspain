@@ -40,10 +40,11 @@ class World:
         self.refreshes = self.unreadable = 0
         self.radar_problem_with, self.content = None, b"pixels of "
         self.checked, self.check_problem = [], None
+        self.forecasts, self.forecast_problem, self.newer_wind = [], None, True
 
     def worker(self):
         return Worker(self.db, clock=lambda: self.now, find=self.find, fetch=self.fetch,
-                      check_files=self.check_files, refresh=self.refresh, check=self.check)
+                      check_files=self.check_files, refresh=self.refresh, check=self.check, forecast=self.forecast)
 
     def find(self, start, end):
         self.windows.append((start, end))
@@ -68,6 +69,15 @@ class World:
             raise self.check_problem
         return CheckResult(result="nothing_found", checkable_share=0.9, left_out={"ice": 0.1}, wind_low_ms=3,
                            wind_high_ms=7, weather_source="a weather model", detector="test-1")
+
+    def forecast(self, db, incident, now):
+        name = incident["incident_id"]
+        self.forecasts.append(name)
+        if self.forecast_problem and name.startswith(self.forecast_problem[0]):
+            raise self.forecast_problem[1]
+        if self.newer_wind:
+            db.save_forecast(name, {"made_at": now, "starts_at": now, "wind_run": now - 6 * HOUR, "settings": {}})
+        return self.newer_wind
 
     def refresh(self, db):
         self.refreshes += 1
@@ -579,3 +589,60 @@ def test_past_period_without_sentinel_1(world, db, database_url, monkeypatch, ca
     assert end.value.code is None and world.checked == ["K"]
     assert capsys.readouterr().out.splitlines() == [
         "Sentinel-1 is switched off by SENTINEL_1, so no images were fetched.", "Images: 1 stored", "Checks: 1 done"]
+
+def confirm(db, number, hours_ago=3):
+    """A slick that somebody confirmed. Returns the name of its incident."""
+    db.upsert_incident({"incident_id": f"SLICK-{number}", "status": "confirmed", "pollution_type": "oil_hydrocarbon", "size_km2": 5,
+                        "image_id": picture(1).image_id, "confirmed_by": "reviewer-1", "confirmed_at": START,
+                        "detected_at": START - hours_ago * HOUR})
+    return f"SLICK-{number}"
+
+@pytest.fixture
+def seen(world, db):
+    """One image is stored, so that there can be slicks."""
+    world.catalogue = [picture(1)]
+    work(world.worker())
+    return world
+
+def test_confirmed_slicks_get_their_forecast(seen, db):
+    old, new = confirm(db, 1, hours_ago=100), confirm(db, 2)
+    worker = seen.worker()
+    assert worker.tick() and seen.forecasts == [new]
+    work(worker)
+    assert seen.forecasts == [new, old]
+    seen.now += 4 * HOUR
+    work(worker)
+    assert seen.forecasts == [new, old]
+    seen.now += 2 * HOUR                    # there may be a newer wind
+    work(worker)
+    assert seen.forecasts == [new, old, new]
+
+def test_without_newer_wind_it_waits_half_an_hour(seen, db):
+    name, worker = confirm(db, 1), seen.worker()
+    work(worker)
+    seen.now, seen.newer_wind = seen.now + 6 * HOUR, False
+    for minutes, tries in ((0, 2), (29, 2), (1, 3)):
+        seen.now += minutes * MINUTE
+        work(worker)
+        assert len(seen.forecasts) == tries
+    db.forget_forecast(name)                # a new answer does not have to wait
+    seen.newer_wind = True
+    work(worker)
+    assert len(seen.forecasts) == 4 and db.forecast_run(name)
+
+@pytest.mark.parametrize("problem, reason", [
+    (WeatherNotReady("NOAA's weather service answered HTTP 503"), "NOAA's weather service answered HTTP 503"),
+    (ZeroDivisionError("secret detail"), "Unexpected error: ZeroDivisionError")])
+def test_a_forecast_that_fails_stops_nothing_else(seen, db, problem, reason):
+    bad, good = confirm(db, 1), confirm(db, 2, hours_ago=5)
+    seen.catalogue.append(picture(2))
+    seen.now += HOUR
+    seen.forecast_problem = (bad, problem)
+    worker = seen.worker()
+    work(worker)
+    assert seen.forecasts == [bad, good] and db.forecast_run(good) and db.forecast_run(bad) is None
+    assert db.worker_status()["last_error"] == f"{bad} has no new forecast: {reason}"
+    assert db.image(picture(2).image_id)["status"] == "stored" and len(seen.checked) == 2
+    seen.now += 30 * MINUTE
+    work(worker)
+    assert seen.forecasts == [bad, good, bad]

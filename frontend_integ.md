@@ -5,6 +5,34 @@ the shape of its answer.
 
 ---
 
+## What changed in 3.6.0
+
+Each confirmed oil slick now gets a forecast of where the oil can go, and a criticality from 0 to 100. The worker
+calculates both within some minutes after a reviewer answers, and again every 6 hours while the slick is fresh. **No
+address was removed.**
+
+| Address | What is new |
+| :--- | :--- |
+| `/incidents/{id}/forecast`, `/forecast/trajectory/{id}` | Real answers, see 3.6. New: `?days=1`, `2`, `3` or `7` |
+| `/incidents`, `/incidents/{id}` | `priority_score`, `urgency_classification`, `coastline_distance_m` and `in_protected_ecosystem_zone` are filled for oil. **`urgency_classification` is now one word**: `critical`, `high`, `moderate` or `low`. New: `priority_factors`, the numbers behind the score |
+| `/incidents/{id}/risk`, `/oil-gas/risk` | `risk_score` is now the chance in percent that the oil reaches the asset within 72 hours |
+| `/assets` | A checked list with corrected positions and the new field `source`. **The categories are now** `platform`, `terminal`, `port` and `water_intake`. Eight old places are gone, because they are not at the sea or nobody could find them |
+| `/timeline` | Filled, up to day 7 |
+| `/health` | `drift_forecast` and `cleanup_priority` are `available`, and there is a new part `forecasts` |
+
+What the frontend needs to do:
+
+1. Let people choose 1, 2, 3 or 7 days, with 3 as the start.
+2. Draw areas, never one line: the possible area pale, the likely area darker on top. Write "could reach", never "will
+   reach".
+3. Whenever `warning` is not `null`, show it beside the map. With 7 days it is always there.
+4. Show the two `labels` in words: "Calculated from the wind only" and "Not yet checked against enough real slicks".
+5. Write "© OpenStreetMap contributors" beside the list of places. Its licence asks for that.
+6. Show the `detail` of a `404`. It says why there is no forecast, for example because the incident is algae.
+7. An incident without a score is not a harmless one: algae and muddy water never get one.
+
+---
+
 ## What changed in 3.5.0
 
 The backend now also looks through colour photos (Sentinel-2) and daily maps of the water (Sentinel-3), and says which
@@ -232,7 +260,7 @@ the frontend can render navigation / confirm a route exists before calling it.
 {
   "status": "success",
   "project": "khudaferin",
-  "api_version": "3.5.0",
+  "api_version": "3.6.0",
   "documentation": "/docs",
   "openapi_spec": "/openapi.json",
   "routes": [ {"method": "GET", "path": "/api/v1/health", "methods": ["GET"]}, ... ]
@@ -247,7 +275,7 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
 {
   "server_status": "ONLINE",
   "project": "khudaferin",
-  "api_version": "3.5.0",
+  "api_version": "3.6.0",
   "region_coverage": "Caspian Sea Basin (EPSG:4326)",
   "storage_backend": "PostgreSQL",
   "active_models": {
@@ -255,8 +283,8 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
                                                      // a second opinion. Without it only "dark-patch-3"
     "photo_detection": "photo-net-1",                // the trained network for photos, or not_available
     "map_detection": "colour-map-2",                 // the method for daily maps, or not_available
-    "drift_forecast": "not_available",
-    "cleanup_priority": "not_available"
+    "drift_forecast": "available",
+    "cleanup_priority": "available"
   },
   "database_counts": { /* same as /api/v1/stats */ },
   "images": {
@@ -279,6 +307,11 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
     "oldest_waiting_at": "ISO"                        // when the one that waits longest was found. null if none waits
   },
   "sending": { "status": "not_set_up" },              // ready | not_set_up (then no other satellite can send images)
+  "forecasts": {
+    "made": 3,                                        // oil incidents that have a forecast
+    "waiting": 0,                                     // oil incidents that wait for their first one
+    "newest_wind_run": "ISO"                          // the newest wind in use. null before the first forecast
+  },
   "background_scheduler": { "status": "active", "interval_seconds": 3600, "endpoint": "POST /api/v1/admin/refresh" }
 }
 ```
@@ -324,19 +357,34 @@ for now.
   "pollution_type": "oil_hydrocarbon", // oil_hydrocarbon | algal_bloom | river_sediment
   "size_km2": 18.5,                   // all pieces together. If it was seen several times, those of the pass that saw most
 
+  // calculated for oil. null until the forecast is ready, and always for algae and muddy water
+  "priority_score": 52.1,             // the criticality, 0..100. Higher is more urgent
+  "urgency_classification": "moderate", // critical from 80 | high from 60 | moderate from 35 | low
+  "coastline_distance_m": 7000.0,     // from the nearest part of the slick
+  "in_protected_ecosystem_zone": 0,   // 1 if a part of the slick is in a protected area already
+  "priority_factors": {
+    "size": 58.3,                     // these five go from 0 to 100, and the criticality is their average
+    "distance": 93.0,                 // to the coast
+    "coast_time": 41.7,               // hours until the oil could be at the coast
+    "place_time": 0,                  // the same for a port, platform, water intake or protected area
+    "confidence": 67,                 // how sure the backend was that it is oil: 100, 67 or 33
+    "raised_by_size": false,          // true if the average was lower, and it is "high" because it has 25 km² or more
+    "hours_to_coast": 42.0,           // null if the oil does not get there within a week
+    "hours_to_place": null
+  },
+
   // not measured yet
-  "toxicity_score": 1.0,             // 0..1
-  "severity_index": null,            // nullable
-  "detection_confidence": 0.96,      // 0..1
-  "priority_score": 78.1,            // higher = more urgent (drives global ranking)
-  "urgency_classification": "CRITICAL EMERGENCY - IMMEDIATE COASTAL CONTAINMENT REQUIRED",
-  "coastline_distance_m": 1200.0,
-  "population_density_sqkm": 2800.0,
-  "in_protected_ecosystem_zone": 0, // 0 | 1
+  "toxicity_score": null,
+  "severity_index": null,
+  "detection_confidence": null,
+  "population_density_sqkm": null,
   "economic_impact_estimate_usd": null,
-  "forecast_spread_rate_km2_day": 3.8
+  "forecast_spread_rate_km2_day": null
 }
 ```
+
+After each answer of a reviewer the calculated fields and the forecast are empty for some minutes, until the worker has
+made them again.
 
 | `status` | Meaning |
 | :--- | :--- |
@@ -363,12 +411,12 @@ impact rows all in one call (single round-trip for a detail page). It also answe
 ```
 
 #### `GET /api/v1/incidents/{incident_id}/forecast`
-**Purpose:** the stored forecast frames for one incident. `404` when there is no forecast.
+**Purpose:** where the oil could go, see 3.6.
 
 #### `GET /api/v1/incidents/{incident_id}/risk`
 **Purpose:** risk scores for one incident, already enriched with the matching `asset` catalog
 object on each row (`{...risk, "asset": {...}}`). Use for the per-incident infrastructure
-risk panel. `404` when there are no scores.
+risk panel. `404` when no asset can be reached within 72 hours, or when there is no forecast. The `detail` says which.
 
 ---
 
@@ -384,8 +432,8 @@ risk panel. `404` when there are no scores.
 ### 3.4 Oil & Gas risk & infrastructure
 
 #### `GET /api/v1/oil-gas/risk`
-**Purpose:** risk per asset, highest first. Only assets that the drift forecast reaches are listed, so
-it is empty until there are confirmed slicks with a forecast.
+**Purpose:** risk per asset, highest first. Only assets that the oil could reach within 72 hours, with a chance of at
+least 5%, are listed.
 ```jsonc
 {
   "status":"success","data_type":"oil_gas_risk","returned":1,
@@ -398,31 +446,33 @@ Query params (optional): `country`, `category`, `limit` (default 200).
 ```jsonc
 {
   "risk_id": 1, "incident_id": "EXAMPLE_ID", "asset_id": "PLAT_NEET_DASHLARI",
-  "distance_km": 27.75,
-  "arrival_days": 3.3,            // how many days until slick reaches asset
-  "threat_level": "CRITICAL",     // LOW | MODERATE | HIGH | CRITICAL
-  "risk_score": 82.86,            // 0..100
-  "inspection_priority": "IMMEDIATE", // IMMEDIATE | Within 48 hours | Within 7 days | Routine
+  "distance_km": 27.75,           // between the centres of the slick and of the asset
+  "arrival_days": 1.31,           // the first time when 1 in 10 runs is there. null if fewer get there within a week
+  "threat_level": "HIGH",         // LOW | MODERATE from 10 | HIGH from 25 | CRITICAL from 50
+  "risk_score": 32.5,             // the chance in percent that the oil gets there within 72 hours
+  "inspection_priority": "Within 48 hours", // IMMEDIATE | Within 48 hours | Within 7 days | Routine
   "computed_at": "ISO"
 }
 ```
 
 #### `GET /api/v1/assets`
-**Purpose:** infrastructure catalog (platforms, ports, pipelines, refineries, renewables). Names and
-positions are approximate and not yet checked against an official source.
+**Purpose:** ports, terminals, platforms and water intakes at the sea. They come from OpenStreetMap, so show
+"© OpenStreetMap contributors" beside them. The platforms of Azeri-Chirag-Gunashli and Shah Deniz were read from radar
+images. Nobody has compared the list with an official one yet, and it can miss places.
 `?category=` filters. Response: `{ "status","assets":[Asset],"count":n }`.
 
 #### 3.4.2 The `Asset` object
 ```jsonc
 {
   "asset_id": "PLAT_NEET_DASHLARI",
-  "name": "Neft Daslari (Oil Rocks)",
-  "category": "offshore_platform",  // platform | terminal | pipeline | port | refinery | renewable
-  "subcategory": "...",
+  "name": "Oil Rocks (Neft Daşları)",
+  "category": "platform",           // platform | terminal | port | water_intake
+  "subcategory": "offshore_field",
   "country": "Azerbaijan",          // Kazakhstan | Azerbaijan | Russia | Iran | Turkmenistan
-  "coordinates_lat": 40.0, "coordinates_lon": 50.0,
+  "coordinates_lat": 40.2459, "coordinates_lon": 50.8395,   // the middle of a field with many platforms
   "replacement_value_usd": null,    // no sourced value yet
-  "description": "..."
+  "description": "...",
+  "source": "OpenStreetMap, through Overture Maps 2026-12-16.0"
 }
 ```
 
@@ -437,7 +487,7 @@ positions are approximate and not yet checked against an official source.
   "status":"success",
   "stats": {
     "incidents":0,"forecast_frames":0,"anomaly_masks":0,"risk_scores":0,
-    "energy_impacts":0,"infrastructure_assets":21,"heatmap_cells":0,
+    "energy_impacts":0,"infrastructure_assets":25,"heatmap_cells":0,
     "radar_images":0,"colour_photos":0,"daily_maps":0,
     "images_checked":0,"checks_waiting":0,"checks_failed":0,  // the search for possible slicks in radar images
     "possible_slicks":0,                                      // dark patches in all checked radar images
@@ -484,11 +534,81 @@ Atyrau), stored on every refresh, newest first. The list is in `records`:
 
 ---
 
-### 3.6 Drift animation & heatmap
+### 3.6 Forecast & heatmap
 
-#### `GET /api/v1/forecast/trajectory/{incident_id}`
-**Purpose:** drift animation for one incident. Answers `404` for every incident until the forecast is
-built.
+#### `GET /api/v1/incidents/{incident_id}/forecast?days=3`
+**Purpose:** where the oil of one confirmed slick could go. `days` is `1`, `2`, `3` (used without it) or `7`. Another
+number gives `422` with the reason.
+
+Nobody measures the currents of the Caspian. So the backend calculates 200 runs, each with another guess for the current
+and for how strongly the wind moves the oil, and says what the runs have in common.
+
+```jsonc
+{
+  "status": "success",
+  "incident_id": "SLICK-20261228-17",
+  "days": 3,
+  "labels": ["wind_only", "not_validated"],
+  "warning": null,                    // a text that people must see. Always there with 7 days, and when there is ice
+  "starts_at": "ISO",                 // when the satellite saw the slick
+  "made_at": "ISO",                   // when the forecast was calculated
+  "wind": { "source": "NOAA GFS, run of 2026-12-28 06:00 UTC", "run": "ISO" },
+  "under_ice": false,
+  "runs": 200,
+  "forecast": [                       // every 6 hours for 3 days, then every 24 hours
+    {
+      "hours": 24,                    // after starts_at. 0 is the slick as it was seen
+      "forecast_day": 1.0, "horizon_week": 1,
+      "likely_area":   { "type": "MultiPolygon", "coordinates": [ ... ] },   // half of the runs. null if all is on land
+      "possible_area": { "type": "MultiPolygon", "coordinates": [ ... ] },   // 9 of 10 runs
+      "spread_area_km2": 812.0,       // the size of the possible area. The oil itself covers much less
+      "centroid_lat": 43.61, "centroid_lon": 51.09,
+      "dispersion_radius_km": 18.4,   // 9 of 10 parts of the oil are closer to the centre than this
+      "active_fraction": 0.62,        // still at sea, as an average of all runs
+      "beached_fraction": 0.38,       // on the shore
+      "remaining_mass_tons": null,    // a satellite does not see how thick the oil is
+      "confidence": null,
+      "forecast_id": 1, "incident_id": "SLICK-20261228-17"
+    }
+  ],
+  "shore": [                          // stretches of about 5 km that the oil could reach, the likeliest first
+    { "latitude": 43.603, "longitude": 51.222,
+      "dry_seabed": false,            // true where the sea has gone since 1984. Nobody sees there if the ground is polluted
+      "chance_percent": 39.0,         // share of the runs that bring at least 2% of the oil there within these days
+      "first_hour": 10.5 }            // when 1 in 10 runs is there. null if fewer get there within these days
+  ],
+  "places": [                         // ports, terminals, platforms, water intakes and protected areas, the same way
+    { "id": "PORT_AKTAU", "name": "Port of Aktau", "kind": "port", "country": "Kazakhstan",
+      "latitude": 43.6001, "longitude": 51.2187, "chance_percent": 53.0, "first_hour": 7.5 }
+  ],
+  "attribution": "© OpenStreetMap contributors"
+}
+```
+
+Shores and places with a chance under 5% are left out. `kind` is a category of 3.4.2 or `protected_area`. How to draw it:
+
+- Take the step for the hour that the person looks at. Draw `possible_area` pale and `likely_area` darker on top.
+- Put a point on each entry of `shore`, larger with a higher `chance_percent`. Use another colour for `dry_seabed`, and
+  write "dry seabed that the oil could reach".
+- For a slider or an animation, go through the steps in the order they have. Do not calculate steps in between.
+
+`404` with a `detail` that you can show: the incident is unknown or withdrawn, it is algae or muddy water, the forecast
+is not ready yet, or the slick is too far from the sea of our map.
+
+#### `GET /api/v1/forecast/trajectory/{incident_id}?days=3`
+**Purpose:** the same forecast with the names that the animation of the old website uses. It has the fields above, but
+`animation_frames` in place of `forecast`.
+```jsonc
+{
+  "data_type": "prediction_map_trajectory",
+  "simulation_metadata": { "origin_coordinates": [43.6, 51.05], "total_duration_days": 3, "particle_count": 20000 },
+  "animation_frames": [
+    { "step": 4, "day": 1.0, "hours": 24, "active_particles": 12400, "beached_particles": 7600,
+      "remaining_floating_oil_tons": null, "centroid_lat": 43.61, "centroid_lon": 51.09, "dispersion_radius_km": 18.4,
+      "spread_area_km2": 812.0, "likely_area": { ... }, "possible_area": { ... } }
+  ]
+}
+```
 
 #### `GET /api/v1/heatmap/grid` (not available yet)
 Answers `"not_available"` with `"grid_resolution": null` and `"grid_cells": []`.
@@ -500,7 +620,7 @@ Answers `"not_available"` with `"grid_resolution": null` and `"grid_cells": []`.
 Both need the `X-API-Key` header, see "Auth" above.
 
 #### `POST /api/v1/admin/refresh`
-Recomputes risk scores and collects weather. `500` on failure.
+Brings the list of assets up to date and collects weather. `500` on failure.
 **Body (optional):** `{"recompute_weather": false}` skips the weather.
 
 #### `POST /api/v1/admin/weather`
@@ -786,7 +906,8 @@ incident as long as they touch and lie within 24 hours, and two otherwise. The a
    - Possible slicks ← `possible_slicks[].outline` in `/images/{image_id}`. Draw them unlike confirmed incidents, with a
      colour for each `likely_type`, and leave out those with the `state` `not_oil`.
    - "Last satellite image" badge ← `images.last_stored.captured_at` in `/health`
-   - Drift animation, regional heat overlay and weekly anomalies: hide them or show the `reason` for now
+   - Forecast ← `/incidents/{id}/forecast`, with a choice of 1, 2, 3 or 7 days. See 3.6 for how to draw it
+   - Regional heat overlay and weekly anomalies: hide them or show the `reason` for now
 3. **Live-ish dashboards:**
    - Sea level / trends ← `/trends`, `/trends/sea-level`: show the `reason` for now
    - Timeline ← `/timeline` (interval scrubber `start_day`/`end_day`)
@@ -803,11 +924,11 @@ incident as long as they touch and lie within 24 hours, and two otherwise. The a
 
 | Field | Meaning | Typical/units |
 |---|---|---|
-| `priority_score` | global urgency score | 0..100 (higher=more urgent, sort desc) |
-| `risk_score` (oil) | per-asset risk | 0..100 |
+| `priority_score` | criticality of an oil slick | 0..100 (higher=more urgent, sort desc) |
+| `risk_score` | chance that the oil reaches the asset within 72 hours | percent |
 | `score` (possible slick) | sorts the patches of an image, not a chance of being oil | 0..100 |
 | `threat_level` | TEXT | LOW/MODERATE/HIGH/CRITICAL |
-| `urgency_classification` | TEXT label | free text control |
+| `urgency_classification` | TEXT | critical/high/moderate/low |
 | `coordinates_*` | WGS84 (EPSG:4326) | decimal degrees |
 | money fields | not available yet | `null` |
 
@@ -822,8 +943,8 @@ GET  /api/v1
 GET  /api/v1/health
 GET  /api/v1/incidents                       (+ ?status=&type=&min/max_priority=&limit=)
 GET  /api/v1/incidents/{id}                  404 for an unknown incident
-GET  /api/v1/incidents/{id}/forecast         404 until there is a forecast
-GET  /api/v1/incidents/{id}/risk             404 until there is a forecast
+GET  /api/v1/incidents/{id}/forecast?days=   404 until there is a forecast, 422 for other days than 1, 2, 3 and 7
+GET  /api/v1/incidents/{id}/risk             404 until the forecast reaches an asset
 GET  /api/v1/energy-impact
 GET  /api/v1/oil-gas/risk?country=&category=&limit=
 GET  /api/v1/stats
@@ -841,7 +962,7 @@ GET  /api/v1/trends
 GET  /api/v1/anomalies?week=
 GET  /api/v1/timeline
 GET  /api/v1/weather
-GET  /api/v1/forecast/trajectory/{id}        404 for now
+GET  /api/v1/forecast/trajectory/{id}?days=  404 until there is a forecast
 GET  /api/v1/heatmap/grid
 POST /api/v1/detect/segment   {}             404 without the id of a checked image
 POST /api/v1/admin/refresh                   401 without the key, 503 if no key is set

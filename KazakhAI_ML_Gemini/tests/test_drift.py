@@ -156,7 +156,7 @@ def cells_inside(shape, coast):
 def test_the_possible_area_holds_the_oil_and_no_land():
     coast = whole_coast()
     result = run([square(*at(51.05, 43.55), 5000)], wind(east=2, north=3), coast)
-    likely, possible = (cells_inside(possible_area(result, 72, share, coast), coast) for share in (0.5, 0.9))
+    likely, possible = (cells_inside(possible_area(result, 72, share, coast).outline, coast) for share in (0.5, 0.9))
     assert 0 < likely.sum() < possible.sum() and (possible | ~likely).mean() > 0.999
     frame = result.hours.index(72)
     rows, columns = coast.squares(result.x[frame], result.y[frame])
@@ -167,5 +167,14 @@ def test_the_possible_area_holds_the_oil_and_no_land():
 
 def test_the_area_at_the_start_is_the_slick():
     result = run([square(*MIDDLE, 6000)], wind(5))
-    area = cells_inside(possible_area(result, 0, 0.9, all_sea()), all_sea()).sum() / 4
-    assert 30 < area < 80                       # the slick has 36 km², and the area is made of whole km²
+    area = possible_area(result, 0, 0.9, all_sea())
+    assert 30 < area.km2 < 80                   # the slick has 36 km², and the area is made of whole km²
+    assert cells_inside(area.outline, all_sea()).sum() / 4 == pytest.approx(area.km2, rel=0.05)
+
+
+def test_there_is_no_area_when_all_oil_is_on_land():
+    kinds = np.full((2440, 1400), LAND, np.uint8)
+    kinds[1000:1010, 700:710] = SEA
+    result = run([square(LEFT + 705 * CELL_M, TOP - 1005 * CELL_M, 1000)], wind(east=20), Coast(kinds))
+    area = possible_area(result, 168, 0.9, Coast(np.full((2440, 1400), LAND, np.uint8)))
+    assert result.landed.all() and area.outline is None and area.km2 == 0

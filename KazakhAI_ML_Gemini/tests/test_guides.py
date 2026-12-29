@@ -2,6 +2,8 @@ import re
 from pathlib import Path
 import pytest
 
+from test_forecast_api import few_runs, slick, weather  # noqa: F401  (all are fixtures)
+
 REPO = Path(__file__).resolve().parents[2]
 GUIDES = ["README.md", "frontend_integ.md", "KazakhAI_ML_Gemini/README.md"]
 OLD_CLAIMS = ["91.00%", "91% IoU", "verify_ai_engine", "synthetic-fallback", "src/checkpoints"]
@@ -12,13 +14,13 @@ def test_guide_has_no_old_claims(name):
     assert [c for c in OLD_CLAIMS if c in text] == []
 
 def test_frontend_guide_uses_the_real_values(client):
-    from src.pipeline.oil_gas_risk import _inspection_priority
+    from src.forecasting.run import THREATS
     text = (REPO / "frontend_integ.md").read_text(encoding="utf-8")
     categories = {a["category"] for a in client.get("/api/v1/assets").json()["assets"]}
     line = next(l for l in text.splitlines() if l.strip().startswith('"category":'))
     assert {c.strip() for c in line.split("//")[1].split("|")} == categories
     line = next(l for l in text.splitlines() if l.strip().startswith('"inspection_priority":'))
-    assert {c.strip() for c in line.split("//")[1].split("|")} == {_inspection_priority(s) for s in (0, 30, 50, 90)}
+    assert {c.strip() for c in line.split("//")[1].split("|")} == {look for _, _, look in THREATS}
     assert '"storage_backend"' in text
     assert '"infrastructure_assets":%d,' % len(client.get("/api/v1/assets").json()["assets"]) in text
 
@@ -45,8 +47,8 @@ def test_frontend_guide_describes_an_image(client, db):
     for field in [*body, *body["image"], *body["image"]["check"], *body["image"]["check"]["left_out"],
                   *body["possible_slicks"][0], *stats]:
         assert f'"{field}"' in text, field
-    assert client.get("/api/v1/health").json()["api_version"] == "3.5.0"
-    assert '"api_version": "3.5.0"' in text and "What changed in 3.5.0" in text
+    assert client.get("/api/v1/health").json()["api_version"] == "3.6.0"
+    assert '"api_version": "3.6.0"' in text and "What changed in 3.6.0" in text
 
 def test_frontend_guide_describes_finds_and_incidents(client, db, monkeypatch):
     from test_candidates_api import ANNA, PASS, say, with_slicks
@@ -62,6 +64,18 @@ def test_frontend_guide_describes_finds_and_incidents(client, db, monkeypatch):
     assert [field for field in fields if f'"{field}"' not in text] == []
     paths = [path for path in client.get("/openapi.json").json()["paths"] if "candidates" in path]
     assert len(paths) == 5 and [path for path in paths if path not in text] == []
+
+def test_frontend_guide_describes_the_forecast(slick, db):
+    text = (REPO / "frontend_integ.md").read_text(encoding="utf-8")
+    body, animation = (slick.get(f"/api/v1/{page}?days=7").json() for page in (
+        f"incidents/{slick.name}/forecast", f"forecast/trajectory/{slick.name}"))
+    (incident, *_), (risk, *_) = (slick.get(f"/api/v1/{page}").json()[key] for page, key in (
+        ("incidents", "incidents"), ("oil-gas/risk", "risk_scores")))
+    fields = [*body, *body["forecast"][0], *body["shore"][0], *body["places"][0], *body["wind"], *animation,
+              *animation["simulation_metadata"], *animation["animation_frames"][0], *incident, *incident["priority_factors"],
+              *risk, *risk["asset"], *slick.get("/api/v1/health").json()["forecasts"]]
+    assert [field for field in fields if f'"{field}"' not in text] == []
+    assert body["attribution"] in text and all(f'"{label}"' in text for label in body["labels"])
 
 def test_frontend_guide_describes_the_satellites(client, db):
     from test_images_api import DAY

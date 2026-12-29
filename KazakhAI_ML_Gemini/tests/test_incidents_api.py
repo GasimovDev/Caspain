@@ -6,7 +6,7 @@ from test_images_api import OUTLINE
 
 NOT_MEASURED = ("toxicity_score", "severity_index", "detection_confidence", "priority_score", "urgency_classification",
                 "coastline_distance_m", "population_density_sqkm", "in_protected_ecosystem_zone",
-                "economic_impact_estimate_usd", "forecast_spread_rate_km2_day")
+                "economic_impact_estimate_usd", "forecast_spread_rate_km2_day", "priority_factors")
 
 @pytest.fixture
 def slick(finds):  # noqa: F811

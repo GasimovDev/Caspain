@@ -130,14 +130,9 @@ def _incidents_for(db: Database, find: Dict[str, Any], answer: str, wanted: Opti
     return [wanted]
 
 
-def _rebuild(db: Database, incident_id: str) -> None:
-    """Writes an incident from its pieces. Without any it is withdrawn, and keeps its last values."""
-    pieces = db.patches_of_incident(incident_id)
-    if not pieces:
-        db.withdraw_incident(incident_id)
-        return
-    latest = max(pieces, key=lambda piece: piece["review_id"])
-    # Each pass of a satellite saw all of it, so only the pieces of one pass may be added up.
+def best_pass(pieces: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The pieces of the pass of a satellite that saw most of an incident. Each pass saw all of it, so only the pieces
+    of one pass may be added up."""
     passes: List[List[Dict[str, Any]]] = []
     for piece in pieces:
         same = next((one for one in passes if one[0]["platform"] == piece["platform"]
@@ -146,7 +141,21 @@ def _rebuild(db: Database, incident_id: str) -> None:
             same.append(piece)
         else:
             passes.append([piece])
-    best = max(passes, key=lambda one: sum(piece["area_km2"] for piece in one))
+    return max(passes, key=lambda one: sum(piece["area_km2"] for piece in one))
+
+
+def _rebuild(db: Database, incident_id: str) -> None:
+    """Writes an incident from its pieces. Without any it is withdrawn, and keeps what was measured.
+
+    The forecast and the criticality belong to the pieces of before, so they go. The worker makes new ones.
+    """
+    db.forget_forecast(incident_id)
+    pieces = db.patches_of_incident(incident_id)
+    if not pieces:
+        db.withdraw_incident(incident_id)
+        return
+    latest = max(pieces, key=lambda piece: piece["review_id"])
+    best = best_pass(pieces)
     largest = best[0]
     db.upsert_incident({
         "incident_id": incident_id,

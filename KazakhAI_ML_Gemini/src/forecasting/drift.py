@@ -51,8 +51,17 @@ class Drift:
     def landed(self) -> np.ndarray:
         return np.isfinite(self.landed_hour)
 
+    def at(self, hour: float) -> datetime:
+        return self.start + timedelta(hours=hour)
+
     def landed_by(self, hour: float) -> np.ndarray:
         return self.landed_hour <= hour
+
+
+@dataclass(frozen=True)
+class Area:
+    outline: Optional[Dict[str, Any]]       # GeoJSON, longitude and latitude. None if all of the oil is on land
+    km2: float
 
 
 def drift(outlines: List[Dict[str, Any]], start: datetime, wind: Wind, coast: Optional[Coast] = None, seed: int = 0,
@@ -90,8 +99,8 @@ def drift(outlines: List[Dict[str, Any]], start: datetime, wind: Wind, coast: Op
     return Drift(start, FRAMES, *(np.stack(values) for values in zip(*frames)), landed_hour, zone_hours, *ashore)
 
 
-def possible_area(result: Drift, hour: int, share: float, coast: Optional[Coast] = None) -> Optional[Dict[str, Any]]:
-    """Where each piece of oil is with a chance of `share`, as GeoJSON. None if all of it is on land."""
+def possible_area(result: Drift, hour: int, share: float, coast: Optional[Coast] = None) -> Area:
+    """The part of the sea where each piece of oil is with a chance of `share`."""
     coast = coast or whole_coast()
     height, width = (length // (AREA_M // CELL_M) for length in coast.kinds.shape)
     frame = result.hours.index(hour)
@@ -121,10 +130,11 @@ def possible_area(result: Drift, hour: int, share: float, coast: Optional[Coast]
             area[row, column] = True
     area &= (coast.kinds[:height * 2, :width * 2] == SEA).reshape(height, 2, width, 2).any(axis=(1, 3))
     if not area.any():
-        return None
+        return Area(None, 0.0)
     place = from_origin(LEFT, TOP, AREA_M, AREA_M)
     outlines = [shape["coordinates"] for shape, _ in shapes(area.astype(np.uint8), mask=area, transform=place)]
-    return transform_geom(CRS, "EPSG:4326", {"type": "MultiPolygon", "coordinates": outlines}, precision=3)
+    outline = transform_geom(CRS, "EPSG:4326", {"type": "MultiPolygon", "coordinates": outlines}, precision=3)
+    return Area(outline, float(area.sum()) * (AREA_M / 1000) ** 2)
 
 
 def _first_places(outlines: List[Dict[str, Any]], coast: Coast, random: np.random.Generator,
