@@ -1,0 +1,28 @@
+{
+  "drift": {
+    "runs": 200,
+    "particles": 100,
+    "step_minutes": 30,
+    "wind_share": [0.02, 0.04],
+    "turn_right_degrees": [0, 25],
+    "unknown_current_ms": 0.1,
+    "spread_m2_s": 10,
+    "nearest_sea_km": 3
+  },
+  "reach": {
+    "reached_share": 0.02,
+    "reached_runs": 0.1,
+    "place_km": 3,
+    "stretch_km": 5,
+    "smallest_chance": 0.05
+  },
+  "criticality": {
+    "full_size_km2": 50,
+    "full_distance_km": 100,
+    "full_hours": 72,
+    "confidence": {"high": 100, "medium": 67, "low": 33},
+    "weights": {"size": 1, "distance": 1, "coast_time": 1, "place_time": 1, "confidence": 1},
+    "bands": {"critical": 80, "high": 60, "moderate": 35},
+    "always_high_km2": 25
+  }
+}
