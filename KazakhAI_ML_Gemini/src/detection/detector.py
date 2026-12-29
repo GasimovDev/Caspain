@@ -11,8 +11,9 @@ docs/superpowers/plans/2026-12-28-step-3-first-detector.md.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from affine import Affine
@@ -35,7 +36,7 @@ SMALLEST_KM2, LARGEST_KM2 = 1.0, 300.0
 WIDEST_KM = 6.0
 ICE_SHARE = 0.15
 WIND_MS = (2.0, 12.0)
-CALM_DB = -26.0                # surroundings darker than this have no waves that oil could smooth
+CALM_DB = -26.0                # on Sentinel-1, surroundings darker than this have no waves that oil could smooth
 NORMAL_SHARE = 0.50            # less normal sea than this around a point means calm water. A slick of WIDEST_KM fills half
 AROUND = 90                    # points, 7 km
 DARK_AROUND = 0.10             # more dark sea than this around a patch means calm water
@@ -64,18 +65,26 @@ class Detection:
     wind_high_ms: float
 
 
+def was_tested_on(platform: str) -> bool:
+    """Whether the numbers above were chosen and counted on images of this satellite."""
+    return re.fullmatch("sentinel-1[a-z]", platform) is not None
+
+
 def find_patches(brightness: np.ndarray, sea: np.ndarray, near_shore: np.ndarray, wind_ms: np.ndarray,
-                 ice_share: np.ndarray, transform: Affine) -> Detection:
+                 ice_share: np.ndarray, transform: Affine, calm_db: Optional[float] = CALM_DB) -> Detection:
     """Looks through one image.
 
     `brightness` and `sea` come from `brightness_of`. The other three are on the same grid of 80 m,
     and `transform` is the place of the 40 m grid of the image, which starts at the same corner.
+    Sea darker than `calm_db` is calm water. With None only the share of normal sea decides about that.
     """
     if not sea.any():
         return Detection([], 0.0, {reason: 0.0 for reason in ("shore", "ice", "wind", "calm_water")}, 0.0, 0.0)
     darkness, surroundings, normal = _compare_with_surroundings(brightness, sea)
 
-    calm = (surroundings < CALM_DB) | (normal < NORMAL_SHARE)
+    calm = normal < NORMAL_SHARE
+    if calm_db is not None:
+        calm |= surroundings < calm_db
     del surroundings, normal
     shore, ice = near_shore, ice_share >= ICE_SHARE
     wind = (wind_ms < WIND_MS[0]) | (wind_ms > WIND_MS[1])

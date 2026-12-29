@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from affine import Affine
 
-from src.detection.detector import DETECTOR, brightness_of, find_patches
+from src.detection.detector import DETECTOR, brightness_of, find_patches, was_tested_on
 
 PLACE = Affine(40, 0, 400_000, 0, -40, 4_700_000)     # a real place on the 40 m grid of the images
 KM = 25                                                # pixels of 40 m in a kilometre
@@ -183,3 +183,8 @@ def test_odd_number_of_rows():
     sea.db, sea.grain, sea.no_data = sea.db[:-1, :-1], sea.grain[:-1, :-1], sea.no_data[:-1, :-1]
     sea.shore, sea.wind, sea.ice = (a[:-1, :-1] for a in (sea.shore, sea.wind, sea.ice))
     assert len(sea.look().patches) == 1
+
+@pytest.mark.parametrize("platform,tested", [("sentinel-1a", True), ("sentinel-1d", True), ("kazsar-1", False), ("sentinel-2a", False),
+                                             ("sentinel-10", False), ("my-sentinel-1a", False)])
+def test_which_satellites_the_detector_was_tested_on(platform, tested):
+    assert was_tested_on(platform) is tested
