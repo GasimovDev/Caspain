@@ -60,7 +60,7 @@ Then I ran the same model on real images of the Caspian:
 The approved plan shows a picture here: four real camera images of the Caspian, and below each what the first model says.
 
 - **It got right:** the muddy water in the north, and most platforms and bridges of Oil Rocks on all three days.
-- **It got wrong:** oil. On 13 July and 3 June it calls about 60% of the picture oil, also where there is only sun glare. On 10 June it misses the films.
+- **It got wrong:** oil. On 13 July and 3 June it calls about 60% of the picture oil, also where there is only sun glare. On 10 June it misses the films. It also called a shallow, clear place muddy, although the mud map shows little mud there. That is why the type will come from several kinds of data.
 - **We learned something useful:** on seven clear days from June to August 2026, shiny films lie around Oil Rocks and stream away from it. Nobody has confirmed that they are oil. But [a published study](https://mdpi-res.com/d_attachment/remotesensing/remotesensing-08-00875/article_deploy/remotesensing-08-00875.pdf) found oil there in nearly every radar image taken in moderate wind, and says photos in sun glare can show oil even better than radar.
 
 So public images teach the AI most of the work, but not the Caspian. It must also learn from our own sea.
