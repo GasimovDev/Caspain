@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import src.storage.db as db_module
-from src.detection.conditions import WeatherNotReady
+from src.detection.conditions import NoWind, WeatherNotReady
 from src.detection.kind import Kind
 from src.forecasting import run as run_module
 from src.forecasting.run import make_forecast
@@ -75,7 +75,9 @@ def test_a_confirmed_slick_gets_a_forecast_and_a_criticality(db, weather):
     assert abs(first["centroid_lat"] - 43.60) < 0.02 and abs(first["centroid_lon"] - 51.05) < 0.02
     assert day["centroid_lon"] > first["centroid_lon"] + 0.05 and day["dispersion_radius_km"] > first["dispersion_radius_km"] > 0
     assert day["beached_fraction"] > 0.3 and day["active_fraction"] + day["beached_fraction"] == pytest.approx(1)
-    assert day["possible_area"]["type"] == "MultiPolygon" and day["spread_area_km2"] > first["spread_area_km2"]
+    assert day["possible_area"]["type"] == "MultiPolygon" and day["spread_area_km2"] > first["spread_area_km2"] == 9.0
+    assert first["likely_area"] == first["possible_area"] == {"type": "MultiPolygon", "coordinates": [
+        [[list(corner) for corner in OFF_AKTAU["coordinates"][0]]]]}            # the slick as the satellite saw it
     assert day["remaining_mass_tons"] is None and day["confidence"] is None
 
     incident = db.incident_by_id(name)
@@ -192,6 +194,22 @@ def test_a_slick_away_from_our_sea_says_why(db, weather):
     assert forecast(db) and "more than 3 km from the sea" in db.forecast_run(name)["problem"]
     assert db.forecasts_for(name) == [] and db.incident_by_id(name)["priority_score"] is None
     assert due(db) == [] and due(db, NOW + 12 * HOUR) == []
+
+
+def test_a_slick_before_the_archive_of_noaa_says_why(db, weather):
+    old = confirmed(db, name="B", captured=NOW - timedelta(days=40))
+    weather.problem = NoWind("NOAA has no wind up to 2019-01-08 06:00 UTC yet.")
+    assert forecast(db) and "NOAA" in db.forecast_run(old)["problem"] and due(db) == []
+    fresh = confirmed(db)
+    with pytest.raises(NoWind):         # it is only late
+        forecast(db)
+    assert due(db) == [fresh]
+    weather.problem = WeatherNotReady("NOAA's weather service did not answer")
+    other = confirmed(db, name="C", captured=NOW - timedelta(days=40))
+    db._run("UPDATE incidents SET status = 'withdrawn' WHERE incident_id = %s", (fresh,))
+    with pytest.raises(WeatherNotReady):
+        forecast(db)
+    assert due(db) == [other]
 
 
 def test_ice_on_the_way_is_noted(db, weather):

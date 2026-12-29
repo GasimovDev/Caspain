@@ -42,6 +42,10 @@ class WeatherNotReady(ConditionsError):
     """The weather is not there yet, or the service is away. A later try may work."""
 
 
+class NoWind(WeatherNotReady):
+    """The service answered that it has no wind for this time. For an old slick that will not change."""
+
+
 @dataclass(frozen=True)
 class Conditions:
     """One hour of the model. On land the values are those of the nearest sea."""

@@ -23,10 +23,9 @@ from scipy import ndimage
 from src.area.area import CRS
 from src.forecasting.coast import CELL_M, DRY_SEABED, LEFT, TOP, Coast, whole_coast
 from src.forecasting.drift import Drift
-from src.forecasting.settings import SETTINGS
+from src.forecasting.settings import AFTER, SETTINGS
 
 FILE = Path(__file__).with_name("places.geojson")
-AFTER = (24, 48, 72, 168)       # hours
 PROTECTED = "protected_area"
 
 

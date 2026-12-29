@@ -6,7 +6,7 @@ import pytest
 from rasterio.warp import transform
 
 from src.detection import conditions
-from src.detection.conditions import ConditionsError, WeatherNotReady
+from src.detection.conditions import ConditionsError, NoWind, WeatherNotReady
 from src.forecasting import wind as wind_module
 from src.forecasting.wind import wind_for
 from test_conditions import Answer, message
@@ -78,6 +78,15 @@ def test_no_run_at_all_means_waiting(noaa):
     noaa(newest=START - timedelta(days=2))
     with pytest.raises(WeatherNotReady, match="has no wind up to"):
         wind_for(START, 72, known_at=START)
+
+def test_before_the_archive_there_is_no_wind(noaa, monkeypatch):
+    noaa(newest=datetime(2015, 1, 1, tzinfo=timezone.utc))
+    with pytest.raises(NoWind):
+        wind_for(START, 24, known_at=START + 24 * HOUR)
+    monkeypatch.setattr(conditions.requests, "get", lambda *a, **b: Answer(503))
+    with pytest.raises(WeatherNotReady) as busy:
+        wind_for(START, 24, known_at=START + 24 * HOUR)
+    assert not isinstance(busy.value, NoWind)
 
 def test_a_past_slick_gets_the_wind_of_its_days(noaa):
     service = noaa()

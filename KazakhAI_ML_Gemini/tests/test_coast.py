@@ -19,7 +19,9 @@ def spot(row, column):
 
 @pytest.mark.parametrize("longitude, latitude, kind", [
     (51.05, 42.50, SEA), (51.17, 43.65, LAND), (53.145, 46.288, DRY_SEABED), (53.7, 41.3, LAND), (51.9, 47.1, LAND),
-], ids=["open sea", "Aktau", "dry seabed in the north-east", "Kara-Bogaz-Gol", "Atyrau"])
+    (50.0, 37.69, SEA), (50.139, 37.861, SEA),
+], ids=["open sea", "Aktau", "dry seabed in the north-east", "Kara-Bogaz-Gol", "Atyrau", "where two files of the water map meet",
+        "the sun glares on the open sea"])
 def test_known_places(longitude, latitude, kind):
     assert whole_coast().kind_at(*metres(longitude, latitude)) == [kind]
 

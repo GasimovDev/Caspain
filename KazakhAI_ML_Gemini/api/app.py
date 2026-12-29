@@ -512,7 +512,7 @@ def _forecast(incident_id: str, days: int) -> Tuple[Dict[str, Any], Dict[str, An
     elif incident["pollution_type"] != "oil_hydrocarbon":
         reason = "There is no forecast for this type of pollution."
     elif run is None:
-        reason = "The forecast is not ready yet. The worker makes it within some minutes after each answer of a reviewer."
+        reason = "The forecast is not ready yet. The worker makes it within some minutes after an answer of a reviewer."
     else:
         reason = run["problem"]
     if reason:

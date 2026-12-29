@@ -21,11 +21,11 @@ from rasterio.warp import transform_geom
 
 from src.area.area import CRS
 from src.forecasting.coast import CELL_M, LEFT, SEA, TOP, Coast, whole_coast
-from src.forecasting.settings import SETTINGS
+from src.forecasting.settings import FRAME_EVERY, SETTINGS
 from src.forecasting.wind import Wind
 
 HOURS = 168
-FRAMES = tuple(range(0, 72, 6)) + tuple(range(72, HOURS + 1, 24))
+FRAMES = tuple(range(0, 72, FRAME_EVERY)) + tuple(range(72, HOURS + 1, 24))
 LONGEST_MOVE_M = CELL_M / 2         # between two looks at the map, so that nothing jumps over a spit
 ZONES = 64                          # a square of the map says with one bit for each zone if it belongs to it
 START_CELLS = 2000                  # a slick is drawn with at most so many squares in each direction
@@ -60,7 +60,7 @@ class Drift:
 
 @dataclass(frozen=True)
 class Area:
-    outline: Optional[Dict[str, Any]]       # GeoJSON, longitude and latitude. None if all of the oil is on land
+    outline: Optional[Dict[str, Any]]       # GeoJSON, longitude and latitude. None if (nearly) all of the oil is on land
     km2: float
 
 
@@ -100,13 +100,18 @@ def drift(outlines: List[Dict[str, Any]], start: datetime, wind: Wind, coast: Op
 
 
 def possible_area(result: Drift, hour: int, share: float, coast: Optional[Coast] = None) -> Area:
-    """The part of the sea where each piece of oil is with a chance of `share`."""
+    """The part of the sea where each piece of oil that still floats is with a chance of `share`.
+
+    Such an area may miss 1 - `share` of the runs. So a piece that floats in no more than those has none.
+    """
     coast = coast or whole_coast()
     height, width = (length // (AREA_M // CELL_M) for length in coast.kinds.shape)
     frame = result.hours.index(hour)
     area = np.zeros((height, width), bool)
-    for particle in range(result.x.shape[2]):
-        places = np.stack([result.x[frame, :, particle], result.y[frame, :, particle]])
+    floats = ~result.landed_by(hour)
+    for particle in np.flatnonzero((floats.mean(axis=0) > 1 - share) & (floats.sum(axis=0) > 1)):
+        runs = floats[:, particle]
+        places = np.stack([result.x[frame, runs, particle], result.y[frame, runs, particle]])
         middle = places.mean(axis=1, keepdims=True)
         # The runs lie in an ellipse. It is as wide as one square at least.
         spread = np.cov(places) + np.eye(2) * (AREA_M / 2) ** 2

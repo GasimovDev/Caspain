@@ -1,5 +1,6 @@
 """Tests for the drift of oil: cases that can be worked out by hand, and shores that oil must not cross."""
 
+import dataclasses
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -7,7 +8,6 @@ import pytest
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from rasterio.warp import transform, transform_geom
-from scipy import ndimage
 
 from src.forecasting import wind as wind_module
 from src.forecasting.coast import CELL_M, LAND, LEFT, SEA, TOP, Coast, whole_coast
@@ -159,25 +159,43 @@ def cells_inside(shape, coast):
 def test_the_possible_area_holds_the_oil_and_no_land():
     coast = whole_coast()
     result = run([square(*at(51.05, 43.55), 5000)], wind(east=2, north=3), coast)
-    likely, possible = (cells_inside(possible_area(result, 72, share, coast).outline, coast) for share in (0.5, 0.9))
+    likely, possible = (cells_inside(possible_area(result, 24, share, coast).outline, coast) for share in (0.5, 0.9))
     assert 0 < likely.sum() < possible.sum() and (possible | ~likely).mean() > 0.999
-    frame = result.hours.index(72)
+    frame = result.hours.index(24)
     rows, columns = coast.squares(result.x[frame], result.y[frame])
-    beside = ndimage.binary_dilation(possible, iterations=3)       # landed oil lies on the first dry square beside the area
-    assert 0.2 < result.landed_by(72).mean() < 0.8 and beside[rows, columns].mean() > 0.9
+    landed = result.landed_by(24)
+    assert 0.1 < landed.mean() < 0.5 and 0.87 < possible[rows, columns][~landed].mean() < 1
+    assert 0.47 < likely[rows, columns][~landed].mean() < possible[rows, columns][~landed].mean()
     assert (coast.kinds[possible] == SEA).mean() > 0.95
 
 
-def test_the_area_at_the_start_is_the_slick():
-    result = run([square(*MIDDLE, 6000)], wind(5))
-    area = possible_area(result, 0, 0.9, all_sea())
-    assert 30 < area.km2 < 80                   # the slick has 36 km², and the area is made of whole km²
-    assert cells_inside(area.outline, all_sea()).sum() / 4 == pytest.approx(area.km2, rel=0.05)
+def wall_in_the_east():
+    kinds = np.full((2440, 1400), SEA, np.uint8)
+    kinds[:, 720:] = LAND
+    return Coast(kinds)
+
+
+def test_only_oil_that_still_floats_makes_the_areas():
+    coast = wall_in_the_east()
+    result = run([square(LEFT + 700 * CELL_M, MIDDLE[1], 1000)], wind(), coast)
+    assert 0.3 < result.landed_by(168).mean() < 0.6
+    far = result.x.copy()
+    far[-1][result.landed] -= 200_000                   # where the oil on land lies makes no difference
+    moved = dataclasses.replace(result, x=far)
+    for share in (0.5, 0.9):
+        assert possible_area(moved, 168, share, coast) == possible_area(result, 168, share, coast)
+
+
+def test_there_is_no_likely_area_when_most_oil_is_on_land():
+    coast = wall_in_the_east()
+    result = run([square(LEFT + 715 * CELL_M, MIDDLE[1], 1000)], wind(east=2), coast)
+    assert 0.6 < result.landed_by(168).mean() < 0.9
+    assert possible_area(result, 168, 0.5, coast).outline is None
+    assert possible_area(result, 168, 0.9, coast).km2 > 100
 
 
 def test_there_is_no_area_when_all_oil_is_on_land():
-    kinds = np.full((2440, 1400), LAND, np.uint8)
-    kinds[1000:1010, 700:710] = SEA
-    result = run([square(LEFT + 705 * CELL_M, TOP - 1005 * CELL_M, 1000)], wind(east=20), Coast(kinds))
-    area = possible_area(result, 168, 0.9, Coast(np.full((2440, 1400), LAND, np.uint8)))
+    coast = wall_in_the_east()
+    result = run([square(LEFT + 700 * CELL_M, MIDDLE[1], 1000)], wind(east=20), coast)
+    area = possible_area(result, 168, 0.9, coast)
     assert result.landed.all() and area.outline is None and area.km2 == 0

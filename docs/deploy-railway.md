@@ -235,9 +235,10 @@ that none of them counts.
 - Copernicus is free up to a monthly number of processing units, which its dashboard shows under **Configured**. Its
   documentation said 10,000 when this was built, and our account showed 30,000 on 29 December 2026. The worker stops at 9,000 and goes on the next month.
   New radar images need about 6,500 and the daily maps about 260. Photos cost nothing.
-- Railway's Hobby plan costs $5 a month and includes $5 of use. In a test the worker needed 125 MB of memory while
-  waiting, up to 300 MB while storing an image and up to 600 MB for a few seconds while looking through one, and the
-  API about 140 MB, or up to 500 MB while it takes in a large image of another satellite. Give both a limit of at least 1 GB. With the database that is roughly $4 to
+- Railway's Hobby plan costs $5 a month and includes $5 of use. In a test the worker needed 150 to 260 MB of memory
+  while waiting, up to 340 MB while making a forecast and up to 720 MB for a few seconds while looking through the largest
+  image. The `Dockerfile` sets `MALLOC_MMAP_THRESHOLD_` for that: without it the same test needed over 1 GB. The API needed
+  about 140 MB, or up to 500 MB while it takes in a large image of another satellite. Give both a limit of at least 1 GB. With the database that is roughly $4 to
   $5 a month at the prices of December 2026. Files cost $0.015 per GB a month, so a year of images adds less than $1
   a month. See [Railway's prices](https://railway.com/pricing). An
   [email alert](https://docs.railway.com/pricing/cost-control) warns you before it gets expensive. A hard limit also

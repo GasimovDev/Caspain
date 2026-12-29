@@ -12,7 +12,8 @@ https://global-surface-water.appspot.com/download, "occurrence", version 1.4:
 
 Each square of 500 m is 0 for land, 1 for sea and 2 for dry seabed. Sea is what was water on
 photos of at least MONTHS_WET months of SUMMER and belongs to the one water body that contains
-SEED. One month is enough where water was seen ALWAYS_WET percent of the time before 2022. Dry
+SEED. One month is enough where water was seen ALWAYS_WET percent of the time before 2022, and
+one quarter of the square where it was never dry. Dry
 seabed is land that was water at least WET_SHARE percent of the time between 1984 and 2021, is
 joined to today's sea and lies within REACH_M of it.
 
@@ -95,15 +96,18 @@ def joined(squares: np.ndarray, seeds: np.ndarray) -> np.ndarray:
 
 def once_water(folder: Path, grid: rasterio.Affine, size: tuple) -> np.ndarray:
     """How often each square was water between 1984 and 2021, in percent."""
-    share = np.zeros(size, np.uint8)
+    share, found = np.zeros(size, np.uint8), np.zeros(size, bool)
     for tile in TILES:
         with rasterio.open(folder / f"{tile}.tif") as file, WarpedVRT(
                 file, crs=CRS, transform=grid, width=size[1], height=size[0], resampling=Resampling.average,
                 src_nodata=255, nodata=255) as part:
             values = part.read(1)
         known = values <= 100
+        found |= known
         share[known] = np.maximum(share[known], values[known])
-    return share
+    # Where two files meet is a gap of one square. It gets the value of the nearest square.
+    rows, columns = ndimage.distance_transform_edt(~found, return_distances=False, return_indices=True)
+    return share[rows, columns]
 
 
 def main(folder: Path) -> None:
@@ -111,14 +115,15 @@ def main(folder: Path) -> None:
     photos = np.stack([photos_of(service, folder, *month) for month in zip(SUMMER, SUMMER[1:])])
     size, step = ((TOP - BOTTOM) // CELL_M, (RIGHT - LEFT) // CELL_M), CELL_M // PHOTO_M
 
-    def squares(pixels: np.ndarray) -> np.ndarray:
-        return pixels.reshape(size[0], step, size[1], step).mean(axis=(1, 3)) >= 0.5
+    def squares(pixels: np.ndarray, part: float = 0.5) -> np.ndarray:
+        return pixels.reshape(size[0], step, size[1], step).mean(axis=(1, 3)) >= part
 
     grid = from_origin(LEFT, TOP, CELL_M, CELL_M)
     share, months = once_water(folder, grid, size), (photos == WATER).sum(axis=0)
     # One wet month is not enough on the flat shore, which a storm covers for days. It is enough in the open sea, which
     # looks like land in months when the sun glares on it.
-    water = squares(months >= MONTHS_WET) | (squares(months >= 1) & (share >= ALWAYS_WET))
+    water = (squares(months >= MONTHS_WET) | (squares(months >= 1) & (share >= ALWAYS_WET))
+             | (squares(months >= 1, part=1 / step ** 2) & (share == 100)))
     seen = squares((photos != UNKNOWN).any(axis=0))
     (x,), (y,) = transform("EPSG:4326", CRS, [SEED[0]], [SEED[1]])
     seed = np.zeros(size, bool)

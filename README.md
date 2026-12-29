@@ -116,8 +116,9 @@ no free model has them. So [`drift.py`](KazakhAI_ML_Gemini/src/forecasting/drift
 drops of oil each:
 
 - In each run the oil moves with 2 to 4% of the wind, turned 0 to 25 degrees to the right, plus an unknown current of
-  about 0.1 m/s in a random direction. These are the usual values for the open sea.
-- The **likely area** is where half of the runs are, the **possible area** where 9 of 10 are. After 3 days a small slick has a
+  about 0.1 m/s in a random direction. The first two are usual values for the open sea. The current was chosen after the
+  spill of August 2025, and it fits the eight slicks that satellites saw twice.
+- The **likely area** is where the oil still floats in 5 of 10 runs, the **possible area** in 9 of 10. After 3 days a small slick has a
   possible area of about 8,000 km². That is honest: without currents nobody can say more.
 - Oil that touches the land stays there. [`coast.tif`](KazakhAI_ML_Gemini/src/forecasting) knows sea, land and **dry seabed**, which is land now but was
   water at some time since 1984. It is of summer 2026, because the sea falls every year.

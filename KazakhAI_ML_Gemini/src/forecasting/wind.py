@@ -18,7 +18,7 @@ from rasterio.warp import transform
 from scipy import ndimage
 
 from src.area.area import CRS
-from src.detection.conditions import (ADDRESS, EARLIER_RUNS, RUN_EVERY, WeatherNotReady, find_fields, nearest_sea,
+from src.detection.conditions import (ADDRESS, EARLIER_RUNS, RUN_EVERY, NoWind, find_fields, nearest_sea,
                                       read_fields)
 
 STEP = timedelta(hours=3)                                   # GFS has every third hour up to 16 days ahead
@@ -82,7 +82,7 @@ def _newest_run(last: datetime, known_at: datetime) -> datetime:
     for back in range(RUNS_TO_TRY):
         if find_fields(_address(run - back * RUN_EVERY, last)):
             return run - back * RUN_EVERY
-    raise WeatherNotReady(f"NOAA has no wind up to {last:%Y-%m-%d %H}:00 UTC yet.")
+    raise NoWind(f"NOAA has no wind up to {last:%Y-%m-%d %H}:00 UTC yet.")
 
 
 def _address(run: datetime, moment: datetime) -> str:
@@ -98,7 +98,7 @@ def _hour(moment: datetime, run: datetime) -> Tuple[np.ndarray, np.ndarray, np.n
         if places:
             break
     else:
-        raise WeatherNotReady(f"NOAA has no wind for {moment:%Y-%m-%d %H}:00 UTC.")
+        raise NoWind(f"NOAA has no wind for {moment:%Y-%m-%d %H}:00 UTC.")
     fields, grid = read_fields(address, places, BOX)
     nearest = nearest_sea(fields["land"])
     longitude, latitude, turn = _nodes()

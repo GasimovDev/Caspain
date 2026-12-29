@@ -76,7 +76,7 @@ class World:
         if self.forecast_problem and name.startswith(self.forecast_problem[0]):
             raise self.forecast_problem[1]
         if self.newer_wind:
-            db.save_forecast(name, {"made_at": now, "starts_at": now, "wind_run": now - 6 * HOUR, "settings": {}})
+            db.save_forecast(name, {"made_at": now, "starts_at": now, "pieces": [], "wind_run": now - 6 * HOUR, "settings": {}})
         return self.newer_wind
 
     def refresh(self, db):

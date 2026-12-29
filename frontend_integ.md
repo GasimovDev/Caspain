@@ -8,16 +8,17 @@ the shape of its answer.
 ## What changed in 3.6.0
 
 Each confirmed oil slick now gets a forecast of where the oil can go, and a criticality from 0 to 100. The worker
-calculates both within some minutes after a reviewer answers, and again every 6 hours while the slick is fresh. **No
-address was removed.**
+calculates both within some minutes after a reviewer answers, and again about every 6 hours while the slick is at most 72
+hours old. **No address was removed.**
 
 | Address | What is new |
 | :--- | :--- |
 | `/incidents/{id}/forecast`, `/forecast/trajectory/{id}` | Real answers, see 3.6. New: `?days=1`, `2`, `3` or `7` |
-| `/incidents`, `/incidents/{id}` | `priority_score`, `urgency_classification`, `coastline_distance_m` and `in_protected_ecosystem_zone` are filled for oil. **`urgency_classification` is now one word**: `critical`, `high`, `moderate` or `low`. New: `priority_factors`, the numbers behind the score |
-| `/incidents/{id}/risk`, `/oil-gas/risk` | `risk_score` is now the chance in percent that the oil reaches the asset within 72 hours |
+| `/incidents`, `/incidents/{id}` | `priority_score`, `urgency_classification`, `coastline_distance_m` and `in_protected_ecosystem_zone` are filled for oil. **`urgency_classification` is now one word**: `critical`, `high`, `moderate` or `low`. New: `priority_factors`, the numbers behind the score. The list now has the `active` incidents first |
+| `/incidents/{id}`, `/timeline` | `labels` and `warning` of the forecast, see 3.6 |
+| `/incidents/{id}/risk`, `/oil-gas/risk` | `risk_score` is now the chance in percent that the oil reaches the asset within 72 hours. `/oil-gas/risk` has only `active` slicks, and both have `detected_at` |
 | `/assets` | A checked list with corrected positions and the new field `source`. **The categories are now** `platform`, `terminal`, `port` and `water_intake`. Eight old places are gone, because they are not at the sea or nobody could find them |
-| `/timeline` | Filled, up to day 7 |
+| `/timeline` | Filled, up to day 7. New: `status` and `detected_at` of the incident |
 | `/health` | `drift_forecast` and `cleanup_priority` are `available`, and there is a new part `forecasts` |
 
 What the frontend needs to do:
@@ -25,11 +26,15 @@ What the frontend needs to do:
 1. Let people choose 1, 2, 3 or 7 days, with 3 as the start.
 2. Draw areas, never one line: the possible area pale, the likely area darker on top. Write "could reach", never "will
    reach".
-3. Whenever `warning` is not `null`, show it beside the map. With 7 days it is always there.
+3. Whenever `warning` is not `null`, show it beside the map or the list. With 7 days it is always there. `/incidents/{id}`
+   and `/timeline` have it too, because their steps go up to day 7.
 4. Show the two `labels` in words: "Calculated from the wind only" and "Not yet checked against enough real slicks".
 5. Write "© OpenStreetMap contributors" beside the list of places. Its licence asks for that.
 6. Show the `detail` of a `404`. It says why there is no forecast, for example because the incident is algae.
 7. An incident without a score is not a harmless one: algae and muddy water never get one.
+8. A `past` incident keeps its score and its forecast, but they are about the days after its image. Write that date
+   beside them, or show only `active` ones on a page for today.
+9. `likely_area` and `possible_area` can be `null`, see 3.6.
 
 ---
 
@@ -321,8 +326,8 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
 ### 3.2 Pollution incidents
 
 #### `GET /api/v1/incidents`
-**Purpose:** Table of the confirmed pollution, by priority and then the newest first. A find is in it only after a
-person has called it oil, algae or muddy water.
+**Purpose:** Table of the confirmed pollution: the `active` incidents first, each group by priority and then the newest
+first. A find is in it only after a person has called it oil, algae or muddy water.
 **Query params (all optional):**
 - `status` — `active`, `past` or `withdrawn`. Withdrawn incidents are listed only when you ask for them.
 - `type` — exact match on `pollution_type`: `oil_hydrocarbon`, `algal_bloom` or `river_sediment`
@@ -358,12 +363,12 @@ for now.
   "size_km2": 18.5,                   // all pieces together. If it was seen several times, those of the pass that saw most
 
   // calculated for oil. null until the forecast is ready, and always for algae and muddy water
-  "priority_score": 52.1,             // the criticality, 0..100. Higher is more urgent
+  "priority_score": 52.5,             // the criticality, 0..100. Higher is more urgent
   "urgency_classification": "moderate", // critical from 80 | high from 60 | moderate from 35 | low
   "coastline_distance_m": 7000.0,     // from the nearest part of the slick
   "in_protected_ecosystem_zone": 0,   // 1 if a part of the slick is in a protected area already
   "priority_factors": {
-    "size": 58.3,                     // these five go from 0 to 100, and the criticality is their average
+    "size": 60.8,                     // these five go from 0 to 100, and the criticality is their average
     "distance": 93.0,                 // to the coast
     "coast_time": 41.7,               // hours until the oil could be at the coast
     "place_time": 0,                  // the same for a port, platform, water intake or protected area
@@ -383,8 +388,8 @@ for now.
 }
 ```
 
-After each answer of a reviewer the calculated fields and the forecast are empty for some minutes, until the worker has
-made them again.
+When an answer of a reviewer adds a piece to an incident or takes one away, the calculated fields and the forecast are
+empty for some minutes, until the worker has made them again. An answer that changes no piece leaves them as they are.
 
 | `status` | Meaning |
 | :--- | :--- |
@@ -404,7 +409,9 @@ impact rows all in one call (single round-trip for a detail page). It also answe
   "status": "success",
   "incident": { /* Incident object */ },
   "pieces":      [ /* finds with their "outline", as in 3.10, the largest first. Empty if withdrawn */ ],
-  "forecasts":   [ /* fields as in /timeline, see 3.5 */ ],
+  "labels":      ["wind_only", "not_validated"],   // about the forecast, see 3.6. Empty if there is none
+  "warning":     null,      // a text that people must see beside the forecast, see 3.6
+  "forecasts":   [ /* the steps up to day 7 with the fields of 3.6, but without the two areas */ ],
   "risk_scores": [ /* RiskScore, see 3.4.1 */ ],
   "energy_impact":[]        // not available yet
 }
@@ -432,8 +439,8 @@ risk panel. `404` when no asset can be reached within 72 hours, or when there is
 ### 3.4 Oil & Gas risk & infrastructure
 
 #### `GET /api/v1/oil-gas/risk`
-**Purpose:** risk per asset, highest first. Only assets that the oil could reach within 72 hours, with a chance of at
-least 5%, are listed.
+**Purpose:** risk per asset, highest first. Only assets that the oil of an `active` slick could reach within 72 hours of
+its image, with a chance of at least 5%, are listed. For a `past` slick ask `/incidents/{id}/risk`.
 ```jsonc
 {
   "status":"success","data_type":"oil_gas_risk","returned":1,
@@ -451,6 +458,7 @@ Query params (optional): `country`, `category`, `limit` (default 200).
   "threat_level": "HIGH",         // LOW | MODERATE from 10 | HIGH from 25 | CRITICAL from 50
   "risk_score": 32.5,             // the chance in percent that the oil gets there within 72 hours
   "inspection_priority": "Within 48 hours", // IMMEDIATE | Within 48 hours | Within 7 days | Routine
+  "detected_at": "ISO",           // when the satellite saw the slick. The hours and days count from here
   "computed_at": "ISO"
 }
 ```
@@ -494,7 +502,7 @@ images. Nobody has compared the list with an official one yet, and it can miss p
     "candidates_waiting":0,                                   // finds of all sources that nobody has judged yet
     "candidates_oil":0,"candidates_algae":0,"candidates_muddy_water":0,"candidates_not_oil":0,"candidates_unsure":0,  // by the latest answer
     "answered_by_two":0,"two_agree":0,                        // judged by two people or more, and how often they agree
-    "weather_records":6,"max_priority_score":0,
+    "weather_records":6,"max_priority_score":0,               // the highest of the active incidents
     "incidents_by_type": {},
     "total_maintenance_savings_usd":null,
     "total_disruption_avoided_usd":null
@@ -515,11 +523,12 @@ Answers `"not_available"` with `"count": 0` and `"masks": []`.
 #### `GET /api/v1/timeline`
 **Purpose:** a flat event list across forecast milestones for building a timeline.
 ```jsonc
-{ "status":"success","events":[ { incident + forecast-frame fields below } ],"count":n }
+{ "status":"success","labels":["wind_only","not_validated"],"warning":"...",   // as in 3.6, for all events together
+  "events":[ { incident + forecast-frame fields below } ],"count":n }
 ```
-Event fields: `incident_id, location_name, pollution_type, priority_score, forecast_day,
+Event fields: `incident_id, status, detected_at, location_name, pollution_type, priority_score, forecast_day,
 horizon_week, centroid_lat, centroid_lon, dispersion_radius_km, spread_area_km2,
-remaining_mass_tons, active_fraction, beached_fraction`.
+remaining_mass_tons, active_fraction, beached_fraction`. `forecast_day` counts from `detected_at`.
 Params: `incident_id`, `start_day`, `end_day` (0..35).
 
 #### `GET /api/v1/weather?limit=`
@@ -559,9 +568,9 @@ and for how strongly the wind moves the oil, and says what the runs have in comm
     {
       "hours": 24,                    // after starts_at. 0 is the slick as it was seen
       "forecast_day": 1.0, "horizon_week": 1,
-      "likely_area":   { "type": "MultiPolygon", "coordinates": [ ... ] },   // half of the runs. null if all is on land
-      "possible_area": { "type": "MultiPolygon", "coordinates": [ ... ] },   // 9 of 10 runs
-      "spread_area_km2": 812.0,       // the size of the possible area. The oil itself covers much less
+      "likely_area":   { "type": "MultiPolygon", "coordinates": [ ... ] },   // 5 of 10 runs. null if most of the oil is on land by then
+      "possible_area": { "type": "MultiPolygon", "coordinates": [ ... ] },   // 9 of 10 runs. null if nearly all is on land
+      "spread_area_km2": 812.0,       // the size of the possible area. The oil itself covers much less. At hour 0 the slick
       "centroid_lat": 43.61, "centroid_lon": 51.09,
       "dispersion_radius_km": 18.4,   // 9 of 10 parts of the oil are closer to the centre than this
       "active_fraction": 0.62,        // still at sea, as an average of all runs
@@ -588,13 +597,14 @@ and for how strongly the wind moves the oil, and says what the runs have in comm
 
 Shores and places with a chance under 5% are left out. `kind` is a category of 3.4.2 or `protected_area`. How to draw it:
 
-- Take the step for the hour that the person looks at. Draw `possible_area` pale and `likely_area` darker on top.
+- Take the step for the hour that the person looks at. Draw `possible_area` pale and `likely_area` darker on top. They
+  are where oil can still float. What has come ashore by then is in `beached_fraction` and `shore`.
 - Put a point on each entry of `shore`, larger with a higher `chance_percent`. Use another colour for `dry_seabed`, and
   write "dry seabed that the oil could reach".
 - For a slider or an animation, go through the steps in the order they have. Do not calculate steps in between.
 
 `404` with a `detail` that you can show: the incident is unknown or withdrawn, it is algae or muddy water, the forecast
-is not ready yet, or the slick is too far from the sea of our map.
+is not ready yet, the slick is too far from the sea of our map, or it is older than NOAA's archive of the wind.
 
 #### `GET /api/v1/forecast/trajectory/{incident_id}?days=3`
 **Purpose:** the same forecast with the names that the animation of the old website uses. It has the fields above, but

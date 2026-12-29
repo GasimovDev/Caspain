@@ -19,13 +19,43 @@ Built on 30 December 2026 as version 3.6.0. The API now answers where the oil of
 | The August spill still fits | All of it inside | 96% after 84 hours | **Almost.** The first try said 100% |
 | The dry seabed map is right | 27 of 30 places | 30 of 30. Three of them are reeds, not dry ground | Yes |
 | Each place has a source | All | All 44 | Yes |
-| The live backend can carry it | Under 1 minute and 200 MB | See below | See below |
+| The live backend can carry it | Under 1 minute, and room for it in 1 GB | 22 to 28 seconds in a test with real wind, most of it to load the wind. At most 340 MB | Yes, after a repair, see below |
 
 **The slicks that were seen twice.** I searched 5,271 radar images since 2024 for passes over the same sea within three days, and looked through 866 small pictures. In eight cases the same shape is there again: seven after 12 hours, one after 36 hours. I chose them by their look, before calculating any forecast. In five I am sure that it is the same slick, in three only fairly sure. The one that misses is one of those three. I left out a place at 38.69 N 49.44 E, where a slick is there on every second image, because something leaks there all the time.
 
 In these eight cases the oil moved differently from the wind alone, by 0.11 metres a second towards each side. The forecast allows for 0.1. So that number was right and stays. It was chosen from the August spill, before these slicks were known.
 
+| First seen (UTC) | Place | Hours until the second image | Is it the same slick? | Inside the possible area |
+| --- | --- | --- | --- | --- |
+| 2024-08-15 14:36 | 40.12 N 50.77 E | 12 | Likely | 32% |
+| 2025-05-25 14:28 | 38.05 N 52.83 E | 12 | Sure | 100% |
+| 2025-06-11 14:36 | 38.63 N 50.94 E | 12 | Sure | 100% |
+| 2025-06-23 14:36 | 37.34 N 50.44 E | 12 | Sure | 100% |
+| 2026-07-14 14:27 | 37.45 N 52.98 E | 12 | Likely | 100% |
+| 2026-09-12 14:27 | 38.08 N 53.11 E | 12 | Sure | 100% |
+| 2026-10-17 02:41 | 38.48 N 50.88 E | 36 | Likely | 100% |
+| 2026-11-23 14:27 | 37.86 N 52.84 E | 12 | Sure | 100% |
+
 **What this does not show.** The label `not_validated` stays, for four reasons: seven of the eight cases cover only 12 hours, all eight lie south of the area that we watch, nobody confirmed that they are oil, and I judged the shapes myself. The proof run over 14 days will add slicks from our own area.
+
+**Against OpenDrift.** Both programs got the same wind of August 2025, no current and the same spreading. This is how far the middles of the two clouds are apart:
+
+| Start | After 1 day | After 3 days | After 7 days |
+| --- | --- | --- | --- |
+| 42.0 N 50.5 E | 0.01 km | 0.11 km | 0.09 km |
+| 38.2 N 51.6 E | 0.10 km | 0.19 km | 0.37 km |
+| 44.4 N 48.6 E | 0.03 km | 0.09 km | 0.31 km |
+| 45.8 N 52.0 E | 0.09 km | 0.31 km | 0.39 km |
+
+**What the review found.** One fresh Claude read all the code and tried to break it. It found the physics right. These points were wrong and are repaired, each with a test that failed before:
+
+- **Memory.** After a few forecasts, the worker kept so much memory that the next large radar image needed 1,210 MB. The server has 1,024 MB, so it would have stopped. Now the same test needs at most 714 MB.
+- **Old slicks looked like emergencies of today.** Now the active ones come first in the list, and the ranking of threatened ports and platforms has only active ones.
+- **A second person who only agreed** deleted the forecast for some minutes. Now it stays, because nothing about the slick changed.
+- **Two addresses** showed the steps up to day 7 without the warning. Now they have it.
+- **Small ones:** the areas now hold only oil that still floats. The first step is the outline of the slick itself. A line of 14 km in the open sea off Iran was land by mistake, where two files of the water map meet. A number in the settings that would break the forecast is refused at the start. A slick from before the wind archive says so instead of waiting for ever.
+
+**One thing to know about the score.** The protected zone of the northern Caspian covers about 49,000 km². So every slick there gets the full 100 for "time until a sensitive place", which is 20 points more in the criticality.
 
 **What changed while building**
 
@@ -33,7 +63,7 @@ In these eight cases the oil moved differently from the wind alone, by 0.11 metr
 - **The coast** comes from five months of photos, June to October 2026, because storm water on the flats of the north looked like sea in a single month.
 - **Places:** 44 in all. The port of Prorva is left out, because the sea is more than 3 km away from it now. For the power plant of Aktau the list has its sea water intake. The open map has no outline of the Astrakhan reserve and only a part of the Hazar reserve, so the forecast does not name them.
 - **Areas are only in the forecast addresses.** The list of incidents would have become very large with them.
-- **An old forecast is thrown away at once** when a person changes the incident. For some minutes there is none, and the answer says so.
+- **An old forecast is thrown away at once** when an answer adds a piece to the incident or takes one away. For some minutes there is none, and the answer says so.
 
 ## What works today, and what will be new
 

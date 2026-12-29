@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import zlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List
 
 import numpy as np
@@ -12,9 +12,10 @@ import rasterio
 from rasterio.warp import transform
 
 from src.area.area import CRS
+from src.detection.conditions import NoWind
 from src.detection.detector import ICE_SHARE
 from src.forecasting.criticality import Criticality, criticality
-from src.forecasting.drift import FRAMES, HOURS, Drift, NoSeaNearby, drift, possible_area
+from src.forecasting.drift import FRAMES, HOURS, Area, Drift, NoSeaNearby, drift, possible_area
 from src.forecasting.reach import PROTECTED, Reach, reach, zones
 from src.forecasting.settings import SETTINGS
 from src.forecasting.wind import Wind, wind_for
@@ -25,6 +26,7 @@ from src.storage.db import LOCK_REVIEW, Database
 logger = logging.getLogger("Forecast")
 
 LIKELY, POSSIBLE = 0.5, 0.9         # the shares of the runs that the two areas hold
+NO_LONGER_LATE = timedelta(days=30)     # wind that is not there after this time will not come
 CONFIDENCES = ("high", "medium", "low")
 # From which chance after 72 hours on an asset is threatened how much, and when somebody should look at it.
 THREATS = ((0.5, "CRITICAL", "IMMEDIATE"), (0.25, "HIGH", "Within 48 hours"), (0.1, "MODERATE", "Within 7 days"),
@@ -42,7 +44,13 @@ def make_forecast(db: Database, incident: Dict[str, Any], now: datetime) -> bool
     if not pieces:
         return True     # withdrawn a moment ago
     seen = best_pass(pieces)
-    wind = wind_for(seen[0]["captured_at"], HOURS, now)
+    start = seen[0]["captured_at"]
+    try:
+        wind = wind_for(start, HOURS, now)
+    except NoWind:
+        if now - start < NO_LONGER_LATE:
+            raise
+        return _store(db, name, pieces, {**_run(pieces, start, now), "problem": "NOAA's archive has no wind for these days."})
     if incident["wind_run"] is not None and wind.newest_run <= incident["wind_run"]:
         return False
     with rasterio.Env():        # one for all the maps that are drawn below. Starting one takes longer than drawing
@@ -61,7 +69,11 @@ def _calculate(db: Database, name: str, incident: Dict[str, Any], pieces: List[D
     score = criticality(size, reached.km_to_coast, reached.hours_to_coast, reached.hours_to_place, _confidence(seen))
     run = {**_run(pieces, start, now), "wind_run": wind.newest_run, "wind_source": wind.source, "under_ice": _meets_ice(result, wind),
            "shore": reached.shore, "places": reached.places}
-    stored = _store(db, name, pieces, run, [_frame(result, hour) for hour in FRAMES], _risks(reached, incident, now),
+    # At the start the oil is where the satellite saw it, so the outline of the slick is better than one made of particles.
+    slick = Area({"type": "MultiPolygon", "coordinates": [part for piece in seen for part in _polygons(piece["outline"])]}, size)
+    frames = [_frame(result, hour, *((slick, slick) if hour == 0 else
+                                     (possible_area(result, hour, share) for share in (LIKELY, POSSIBLE)))) for hour in FRAMES]
+    stored = _store(db, name, pieces, run, frames, _risks(reached, incident, now),
                     _numbers(reached, score))
     logger.info(f"{name}: criticality {score.score} ({score.band}), wind of {wind.newest_run:%d %B %H}:00 UTC.")
     return stored
@@ -95,12 +107,15 @@ def _meets_ice(result: Drift, wind: Wind) -> bool:
     return False
 
 
-def _frame(result: Drift, hour: int) -> Dict[str, Any]:
+def _polygons(outline: Dict[str, Any]) -> List[Any]:
+    return outline["coordinates"] if outline["type"] == "MultiPolygon" else [outline["coordinates"]]
+
+
+def _frame(result: Drift, hour: int, likely: Area, possible: Area) -> Dict[str, Any]:
     number = result.hours.index(hour)
     x, y = result.x[number], result.y[number]
     middle_x, middle_y = x.mean(), y.mean()
     (longitude,), (latitude,) = transform(CRS, "EPSG:4326", [middle_x], [middle_y])
-    possible = possible_area(result, hour, POSSIBLE)
     landed = float(result.landed_by(hour).mean())
     return {
         "hours": hour,
@@ -109,10 +124,10 @@ def _frame(result: Drift, hour: int) -> Dict[str, Any]:
         "centroid_lat": round(latitude, 4),
         "centroid_lon": round(longitude, 4),
         "dispersion_radius_km": round(float(np.quantile(np.hypot(x - middle_x, y - middle_y), POSSIBLE)) / 1000, 2),
-        "spread_area_km2": possible.km2,
+        "spread_area_km2": round(possible.km2, 2),
         "active_fraction": round(1 - landed, 3),
         "beached_fraction": round(landed, 3),
-        "likely_area": possible_area(result, hour, LIKELY).outline,
+        "likely_area": likely.outline,
         "possible_area": possible.outline,
     }
 

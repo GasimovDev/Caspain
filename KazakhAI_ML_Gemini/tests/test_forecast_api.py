@@ -40,7 +40,8 @@ def test_a_person_chooses_the_days(slick, days, hours):
     body = forecast(slick, days).json()
     assert body["days"] == (days or 3) and [frame["hours"] for frame in body["forecast"]] == hours
     assert body["labels"] == ["wind_only", "not_validated"] and body["incident_id"] == slick.name
-    assert all(frame["possible_area"]["type"] == frame["likely_area"]["type"] == "MultiPolygon" for frame in body["forecast"])
+    assert all(frame["possible_area"]["type"] == "MultiPolygon" for frame in body["forecast"][:5])
+    assert [frame["likely_area"] is None for frame in body["forecast"]] == [frame["beached_fraction"] > 0.5 for frame in body["forecast"]]
     assert (body["warning"] is not None) == (days == 7)
 
 
