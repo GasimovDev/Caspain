@@ -140,7 +140,8 @@ def test_image_with_possible_slicks(checked):
     first, second = body["possible_slicks"]
     assert (first["score"], second["score"]) == (89, 40) and isinstance(first.pop("patch_id"), int)
     assert first == {"outline": OUTLINE, "centre_lat": 42.05, "centre_lon": 51.05, "area_km2": 27.8, "length_km": 26.0,
-                     "contrast_db": 3.5, "wind_ms": 4.5, "score": 89, "state": "waiting", "incident_id": None}
+                     "contrast_db": 3.5, "wind_ms": 4.5, "score": 89, "state": "waiting", "incident_id": None,
+                     "likely_type": "unknown", "type_confidence": None, "type_reasons": []}
 
 @pytest.mark.parametrize("name,expected", [("NOTHING", "nothing_found"), ("UNSURE", "not_reliable")])
 def test_image_without_possible_slicks(checked, name, expected):

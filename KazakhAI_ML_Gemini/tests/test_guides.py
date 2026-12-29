@@ -45,8 +45,8 @@ def test_frontend_guide_describes_an_image(client, db):
     for field in [*body, *body["image"], *body["image"]["check"], *body["image"]["check"]["left_out"],
                   *body["possible_slicks"][0], *stats]:
         assert f'"{field}"' in text, field
-    assert client.get("/api/v1/health").json()["api_version"] == "3.4.0"
-    assert '"api_version": "3.4.0"' in text and "What changed in 3.4.0" in text
+    assert client.get("/api/v1/health").json()["api_version"] == "3.5.0"
+    assert '"api_version": "3.5.0"' in text and "What changed in 3.5.0" in text
 
 def test_frontend_guide_describes_finds_and_incidents(client, db, monkeypatch):
     from test_candidates_api import ANNA, PASS, say, with_slicks
@@ -69,7 +69,8 @@ def test_frontend_guide_describes_the_satellites(client, db):
     store_image(db, "X", DAY)
     text = (REPO / "frontend_integ.md").read_text(encoding="utf-8")
     body, health = client.get("/api/v1/satellites").json(), client.get("/api/v1/health").json()
-    fields = [*body, *body["satellites"][0], *body["satellites"][0]["finds"], *health, *health["images"]]
+    fields = [*body, *body["satellites"][0], *body["satellites"][0]["finds"], *health, *health["images"],
+              *health["active_models"], *health["photos"], *health["maps"]]
     assert [field for field in fields if f'"{field}"' not in text] == [] and "`POST /images`" in text
 
 def owners_guide():

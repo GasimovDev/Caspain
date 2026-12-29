@@ -29,6 +29,7 @@ from api import sending  # noqa: E402
 from api.auth import (require_admin_key, require_reviewer, require_satellite, reviewing_problem,  # noqa: E402
                       satellites_with_a_key, sending_problem)
 from api.responses import not_available  # noqa: E402
+from src.detection.colour_map import DETECTOR as MAP_DETECTOR  # noqa: E402
 from src.detection.detector import DETECTOR, was_tested_on  # noqa: E402
 from src.infrastructure.assets import haversine_km  # noqa: E402
 from src.review import ReviewError, no_such_find, review  # noqa: E402
@@ -158,6 +159,14 @@ def _images_summary(worker: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _source_summary(source: str, on: bool) -> Dict[str, Any]:
+    """Whether the worker looks for photos or maps, and how fresh the newest one is."""
+    db = _get_db()
+    last, counts = db.last_stored_image(source), db.count_images(source=source)
+    return {"status": "on" if on else "off", "last_captured_at": last and last["captured_at"],
+            "waiting": counts.get("waiting", 0) + counts.get("fetching", 0), "failed": counts.get("failed", 0)}
+
+
 def _worker_is_alive(last_loop_at: Optional[datetime]) -> bool:
     return last_loop_at is not None and datetime.now(timezone.utc) - last_loop_at < WORKER_SILENT_AFTER
 
@@ -233,12 +242,16 @@ def check_health() -> Dict[str, Any]:
         "region_coverage": "Caspian Sea Basin (EPSG:4326)",
         "storage_backend": "PostgreSQL",
         "active_models": {
-            "slick_detection": DETECTOR,
+            "slick_detection": worker["networks"].get("radar", DETECTOR),
+            "photo_detection": worker["networks"].get("photo", "not_available") if worker["photos"] else "not_available",
+            "map_detection": MAP_DETECTOR if worker["maps"] else "not_available",
             "drift_forecast": "not_available",
             "cleanup_priority": "not_available",
         },
         "database_counts": db.stats(),
         "images": _images_summary(worker),
+        "photos": _source_summary("photo", worker["photos"]),
+        "maps": _source_summary("map", worker["maps"]),
         "reviewing": {"status": "not_set_up" if reviewing_problem() else "ready", **db.waiting_for_review()},
         "sending": {"status": "not_set_up" if sending_problem() else "ready"},
         "background_scheduler": {
