@@ -64,7 +64,8 @@ def name_finds(db: Database, moment: datetime) -> int:
         views = db.views_around(find["captured_at"], APART)
         shape = transform_geom("EPSG:4326", CRS, find["outline"])
         db.name_type(find["patch_id"], likely_type(
-            find["source"], *(_closest(views, source, find["outline"], shape, stored) for source in ("photo", "map"))))
+            find["source"], *(_closest(views, source, find["outline"], shape, stored) for source in ("photo", "map")),
+            network=find["network_agrees"]))
     return len(finds)
 
 

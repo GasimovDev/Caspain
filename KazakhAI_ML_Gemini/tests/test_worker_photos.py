@@ -85,7 +85,7 @@ def world(db, tmp_path, monkeypatch):
     monkeypatch.setenv("IMAGE_DIR", str(tmp_path / "images"))
     monkeypatch.setenv("CDSE_CLIENT_ID", "an id")
     monkeypatch.setenv("CDSE_CLIENT_SECRET", "a secret")
-    monkeypatch.setattr(worker_module, "load", lambda name: type("Net", (), {"name": f"{name}-net-9"}) if name == "photo" else None)
+    monkeypatch.setattr(worker_module, "load", lambda name: type("Net", (), {"name": f"{name}-net-9"}))
     return Wide(db)
 
 
@@ -110,7 +110,7 @@ def test_photos_and_maps_are_fetched_and_looked_through(world, db, tmp_path):
 def test_the_worker_says_what_it_looks_for(world, db):
     world.worker().tick()
     status = db.worker_status()
-    assert (status["photos"], status["maps"], status["networks"]) == (True, True, {"photo": "photo-net-9"})
+    assert (status["photos"], status["maps"], status["networks"]) == (True, True, {"radar": "radar-net-9", "photo": "photo-net-9"})
 
 
 def test_photos_of_the_last_three_days_are_searched_every_30_minutes(world):
@@ -265,7 +265,7 @@ def test_a_radar_network_that_cannot_be_used_is_reported(world, db, monkeypatch)
     monkeypatch.setattr(worker_module, "load", lambda name: None if name == "radar" else real(name))
     monkeypatch.setattr(worker_module, "CHECKSUMS", {"photo": "ab", "radar": "cd"})
     world.worker().tick()
-    assert db.worker_status()["last_error"] == "The network for radar images cannot be used, so the fixed rules look for slicks."
+    assert db.worker_status()["last_error"] == "The network for radar images cannot be used, so there is no second opinion on finds."
 
 
 def test_a_photo_that_was_processed_twice_is_read_once(world, db):

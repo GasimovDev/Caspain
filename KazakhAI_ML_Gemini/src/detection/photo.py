@@ -2,7 +2,8 @@
 Looks through a colour photo with the trained network, which tells clean water, oil, algae, muddy
 water, floating things, solid things and clouds apart.
 
-A photo makes finds of oil, and of algae where the water is normally clear. Muddy water is no find by itself, because the north and the
+A photo makes finds of algae where the water is normally clear, and of oil only if the network has a limit for it
+(`oil_from`), which the first one has not. Muddy water is no find by itself, because the north and the
 river mouths are always muddy: only the daily maps know what is normal. But the photo helps to
 name the type of a find from radar or a map at the same place, so what it shows is kept as a small map.
 """

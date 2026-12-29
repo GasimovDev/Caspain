@@ -19,8 +19,12 @@ NAMES = {OIL: "oil", ALGAE: "algae", MUD: "muddy water"}
 ENOUGH_SEEN = 0.3       # of the place of the find, to use a photo or a map at all
 MOST = 0.5              # of what was seen there, to give the type
 CLEAN = 0.8
+AGREES = 0.2            # of a radar find must be oil for the trained network, then it agrees. See training/README.md
 
 RADAR_ONLY = "Radar shows a dark, smooth place. Oil does that, but calm water and algae can too."
+NETWORK_AGREES = "The trained network for radar images also takes it for oil."
+NETWORK_DOUBTS = ("The trained network for radar images does not take it for oil. That rules nothing out: "
+                  "it also doubted most of the real spill of August 2025.")
 MUD_IS_ROUGH = "Mud does not make the sea smooth, so it does not explain the dark place."
 
 
@@ -54,9 +58,14 @@ class Kind:
     reasons: List[str] = field(default_factory=list)
 
 
-def likely_type(source: str, photo: Optional[PhotoView] = None, colour_map: Optional[MapView] = None) -> Kind:
-    """`source` is what found it: radar, photo or map. Photo and map are the closest in time, or None."""
+def likely_type(source: str, photo: Optional[PhotoView] = None, colour_map: Optional[MapView] = None,
+                network: Optional[bool] = None) -> Kind:
+    """`source` is what found it: radar, photo or map. Photo and map are the closest in time, or None.
+    `network` says for a find of radar whether the trained network takes it for oil too, or None without its opinion.
+    It is a reason for the person who judges, and does not make the type surer: see training/README.md."""
     reasons = [RADAR_ONLY] if source == "radar" else []
+    if network is not None:
+        reasons.append(NETWORK_AGREES if network else NETWORK_DOUBTS)
     by_photo = _main(photo)
     by_map = _main(colour_map)
     if by_photo:

@@ -12,11 +12,11 @@ type of pollution a find probably is: oil, algae or muddy water. **Nothing was r
 
 | Address | What is new |
 | :--- | :--- |
-| `/candidates`, `/candidates/{patch_id}` | New fields `source`, `likely_type`, `type_confidence` and `type_reasons`, see 3.10. `contrast_db` and `wind_ms` are `null` for finds from photos and maps |
+| `/candidates`, `/candidates/{patch_id}` | New fields `source`, `likely_type`, `type_confidence`, `type_reasons` and `network_agrees`, see 3.10. `contrast_db` and `wind_ms` are `null` for finds from photos and maps |
 | `/images/{image_id}` | The same type fields in `possible_slicks`. It also answers for a photo or a map, by the `image_id` of a find. `/images` still lists only radar images |
 | `POST /candidates/{patch_id}/review` | Two new answers: `algae` and `muddy_water`. `not_oil` now means "none of the three" |
 | `/incidents` | `pollution_type` can also be `algal_bloom` and `river_sediment`. Their IDs start with `ALGAE-` and `MUD-` |
-| `/health` | New parts `photos` and `maps`, and `photo_detection` and `map_detection` in `active_models` |
+| `/health` | New parts `photos` and `maps`, and `photo_detection` and `map_detection` in `active_models`. `slick_detection` also names the network that gives a second opinion |
 | `/stats` | New counts `colour_photos`, `daily_maps`, `candidates_algae` and `candidates_muddy_water` |
 | `/satellites` | Counts for the two new answers. It still lists only radar satellites |
 
@@ -251,7 +251,8 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
   "region_coverage": "Caspian Sea Basin (EPSG:4326)",
   "storage_backend": "PostgreSQL",
   "active_models": {
-    "slick_detection": "dark-patch-3",               // name and version of the method for radar images
+    "slick_detection": "dark-patch-3 with radar-net-1",   // the rules for radar images, and the trained network that gives
+                                                     // a second opinion. Without it only "dark-patch-3"
     "photo_detection": "photo-net-1",                // the trained network for photos, or not_available
     "map_detection": "colour-map-2",                 // the method for daily maps, or not_available
     "drift_forecast": "not_available",
@@ -573,7 +574,7 @@ data is. Sentinel-1 gives about three new images a day. The picture itself is no
         },
         "wind_low_ms": 3.1, "wind_high_ms": 5.2,
         "weather_source": "NOAA GFS, run of 2025-08-16 00:00 UTC, hour 3",
-        "detector": "dark-patch-3",            // name and version of the method
+        "detector": "dark-patch-3 with radar-net-1",   // the method, and the network if it gave a second opinion
         "checked_at": "2025-08-16T04:05:30Z"
       }
     }
@@ -614,6 +615,7 @@ has `checked_for_oil` `false`, because it cannot show oil.
       "wind_ms": 4.5,                          // wind there at that hour
       "score": 89,                             // 0..100, for sorting. It is not a chance of being oil
       "likely_type": "oil", "type_confidence": "low", "type_reasons": [ "..." ],   // see 3.10
+      "network_agrees": true,                  // see 3.10
       "state": "waiting",                      // the latest answer of a person, see 3.10
       "incident_id": null                      // set when the state is oil, algae or muddy_water
     }
@@ -635,10 +637,11 @@ the same place within 24 hours:
 
 | Field | Values |
 | :--- | :--- |
-| `source` | What found it: `radar` (a dark, smooth place), `photo` (a trained network saw oil, or algae where the water is normally clear) or `map` (far more chlorophyll or mud than is normal there in that month) |
+| `source` | What found it: `radar` (a dark, smooth place), `photo` (a trained network saw algae where the water is normally clear) or `map` (far more chlorophyll or mud than is normal there in that month) |
 | `likely_type` | `oil`, `algae`, `muddy_water`, or `unknown` when the sources do not agree. Algae that grow in muddy water are `algae` |
-| `type_confidence` | `high`: a photo shows the type, and radar or the map agrees. `medium`: a photo or the map shows it. `low`: only radar speaks for oil, which cannot tell it from calm water, or the map shows algae where a photo shows clean water. `null` if the type is `unknown` |
-| `type_reasons` | One to four English sentences, ready to show. With algae they also give the temperature of the water |
+| `type_confidence` | `high`: a photo and the map show the same type. `medium`: a photo or the map shows it. `low`: only radar speaks for oil, which cannot tell it from calm water, or the map shows algae where a photo shows clean water. `null` if the type is `unknown` |
+| `type_reasons` | One to five English sentences, ready to show. With algae they also give the temperature of the water |
+| `network_agrees` | Only for `radar`: `true` if a trained network also takes the find for oil, `false` if not, `null` if it gave no opinion. Good for sorting, because all 6 finds that looked like oil in a test had `true`. But `false` is no all-clear: it was also `false` for three of the four pieces of the real spill of August 2025 |
 
 A dark place on radar stays `oil` when the water there is muddy, because mud does not make the sea smooth.
 
@@ -680,9 +683,10 @@ Until there is such a screen, reviewers use `<base>/docs`, see step 8 of [`docs/
       "area_km2": 27.8, "length_km": 26.0, "contrast_db": 3.5, "wind_ms": 4.5, "score": 89,   // as in 3.9. Only radar has contrast_db and wind_ms
       "source": "radar",                       // radar | photo | map
       "likely_type": "oil",                    // oil | algae | muddy_water | unknown
-      "type_confidence": "high",               // high | medium | low, null if unknown
+      "type_confidence": "low",                // high | medium | low, null if unknown
       "type_reasons": [ "Radar shows a dark, smooth place. Oil does that, but calm water and algae can too.",
-                        "The colour photo of 16 August, 07:26 UTC shows oil on 82% of this place." ],
+                        "The trained network for radar images also takes it for oil." ],
+      "network_agrees": true,                  // true | false, or null without a second opinion
       "state": "waiting",                      // waiting | oil | algae | muddy_water | not_oil | unsure, the latest answer
       "incident_id": null                      // set when the state is oil, algae or muddy_water
     }

@@ -10,6 +10,7 @@ ALTER TABLE patches
         CHECK (likely_type IN ('oil', 'algae', 'muddy_water', 'unknown')),
     ADD COLUMN type_confidence TEXT CHECK (type_confidence IN ('high', 'medium', 'low')),
     ADD COLUMN type_reasons JSONB NOT NULL DEFAULT '[]',
+    ADD COLUMN network_agrees BOOLEAN,      -- whether the network for radar images takes it for oil too
     ADD CHECK ((likely_type = 'unknown') = (type_confidence IS NULL));
 
 -- Until now the detector looked for oil only, on radar only.

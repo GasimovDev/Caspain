@@ -13,6 +13,7 @@ from rasterio.warp import transform
 import src.detection.check as check_module
 from src.detection.check import CheckError, check_image
 from src.detection.conditions import Conditions, WeatherNotReady
+from src.detection.kind import NETWORK_AGREES, NETWORK_DOUBTS
 from src.detection.network import Network
 from src.images import files
 
@@ -189,47 +190,68 @@ def test_largest_image_fits_in_the_server(stored):
     assert megabytes < 700 and seconds < 60 and longest > 92, done.stdout
 
 
-class Marks:
-    """Stands in for the network: it takes a square of 3 km for oil."""
-    def __init__(self, monkeypatch):
-        self.images = []
+class Opinion:
+    """Stands in for the network: it takes the upper half of the image for oil."""
+    def __init__(self, monkeypatch, sure=0.8):
+        self.images, self.asked, self.sure = [], [], sure
         network = Network("radar-net-9", ("oil",), {"oil_from": "0.6"}, None)
         monkeypatch.setattr(check_module, "load", {"radar": network}.get)
         monkeypatch.setattr(check_module, "run", self.run)
     def run(self, network, image, seen):
         self.images.append(image)
+        self.asked.append(seen)
         chance = np.where(seen, 0.1, np.nan).astype(np.float32)
-        chance[125:163, 125:163] = 0.8
+        chance[:250][seen[:250]] = self.sure
         return chance[None]
 
-def test_the_network_looks_at_both_bands_of_sentinel_1(stored, monkeypatch):
-    marks = Marks(monkeypatch)
-    stored.db[30 * KM:38 * KM, 20 * KM:21 * KM] -= 5                        # the rules would take this line
+def two_lines(stored):
+    stored.db[5 * KM:15 * KM, 10 * KM:11 * KM] -= 5
+    stored.db[25 * KM:35 * KM, 28 * KM:29 * KM] -= 5
+
+def test_the_network_gives_a_second_opinion_on_each_find(stored, monkeypatch):
+    opinion = Opinion(monkeypatch)
+    two_lines(stored)
     found = check_image(stored.save(vh_db=-27))
-    assert found.detector == "radar-net-9" and found.result == "possible_slicks"
-    (slick,) = found.patches
-    assert slick.score == 80 and slick.area_km2 == pytest.approx(9.2, abs=0.2)
-    (image,) = marks.images
+    assert found.detector == "dark-patch-3 with radar-net-9"
+    north, south = sorted(found.patches, key=lambda patch: -patch.centre_lat)
+    assert (north.network_agrees, north.likely_type, north.type_confidence) == (True, "oil", "low")
+    assert (south.network_agrees, south.likely_type, south.type_confidence) == (False, "oil", "low")
+    assert north.type_reasons[-1] == NETWORK_AGREES and south.type_reasons[-1] == NETWORK_DOUBTS
+    (image,), (seen,) = opinion.images, opinion.asked
     assert image.shape == (2, 500, 500) and image.dtype == np.float32
-    assert image[0, 100, 100] == pytest.approx(-18, abs=2) and image[1, 100, 100] == pytest.approx(-27, abs=0.1)
+    assert image[0, 5, 5] == pytest.approx(-18, abs=2) and image[1, 5, 5] == pytest.approx(-27, abs=0.1)
+    assert 0 < seen.mean() < 0.02                  # it only looks at the finds
+
+def test_a_find_that_the_network_marks_in_a_few_points_only_is_not_confirmed(stored, monkeypatch):
+    Opinion(monkeypatch)
+    stored.db[18 * KM:38 * KM, 10 * KM:11 * KM] -= 5        # a tenth of it is in the upper half
+    (slick,) = check_image(stored.save(vh_db=-27)).patches
+    assert slick.network_agrees is False
+
+def test_without_a_find_the_network_is_not_asked(stored, monkeypatch):
+    opinion = Opinion(monkeypatch)
+    found = check_image(stored.save(vh_db=-27))
+    assert found.patches == [] and not opinion.images
 
 @pytest.mark.parametrize("change, options", [({"platform": "iceye"}, {"vh_db": -27}), ({}, {}), ({}, {"bands": 1})])
-def test_other_images_are_left_to_the_rules(stored, monkeypatch, change, options):
+def test_on_other_images_the_network_has_no_opinion(stored, monkeypatch, change, options):
     """The network has only learned from images of Sentinel-1 with both bands."""
-    marks = Marks(monkeypatch)
-    stored.db[10 * KM:30 * KM, 20 * KM:21 * KM] -= 5
+    opinion = Opinion(monkeypatch)
+    two_lines(stored)
     found = check_image({**stored.save(**options), **change})
-    assert found.detector == "dark-patch-3" and len(found.patches) == 1 and not marks.images
+    assert found.detector == "dark-patch-3" and not opinion.images
+    assert [(slick.network_agrees, slick.type_confidence) for slick in found.patches] == [(None, "low")] * 2
 
-def test_a_network_that_fails_leaves_the_image_to_the_rules(stored, monkeypatch):
-    Marks(monkeypatch)
+def test_a_network_that_fails_has_no_opinion(stored, monkeypatch):
+    Opinion(monkeypatch)
     def broken(*given):
         raise RuntimeError("out of memory")
     monkeypatch.setattr(check_module, "run", broken)
-    stored.db[10 * KM:30 * KM, 20 * KM:21 * KM] -= 5
+    two_lines(stored)
     found = check_image(stored.save(vh_db=-27))
-    assert found.detector == "dark-patch-3" and len(found.patches) == 1
+    assert found.detector == "dark-patch-3" and [slick.network_agrees for slick in found.patches] == [None, None]
 
-def test_without_a_usable_network_the_rules_look(stored, monkeypatch):
+def test_without_a_usable_network_the_rules_look_alone(stored, monkeypatch):
     monkeypatch.setattr(check_module, "load", {}.get)
+    two_lines(stored)
     assert check_image(stored.save(vh_db=-27)).detector == "dark-patch-3"

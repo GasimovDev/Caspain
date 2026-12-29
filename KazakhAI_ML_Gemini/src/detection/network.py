@@ -20,8 +20,11 @@ import numpy as np
 logger = logging.getLogger("Networks")
 
 FOLDER = Path(__file__).resolve().parent
-# SHA-256 of the networks that passed their exam. The numbers are in the plan of 2026-12-29.
-CHECKSUMS: Dict[str, str] = {}
+# SHA-256 of the networks that may be used. What each one is good for is in training/README.md.
+CHECKSUMS: Dict[str, str] = {
+    "radar": "9894f828cc569ad04c3af5d9460919bf4c4574f01595da95f5ffa84d711450a4",
+    "photo": "2c884a001a80ac5aa188dfd2d1652aa844ea0d91334e815bf50f286410b35d81",
+}
 
 PIECE = 480                 # pixels. A large image is worked through in pieces of this size
 MARGIN = 80                 # at the edge of a piece the network lacks the surroundings, so this part is not used

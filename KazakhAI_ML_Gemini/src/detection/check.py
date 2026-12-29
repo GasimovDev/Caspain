@@ -16,13 +16,15 @@ from typing import Any, Dict, Iterator, List, Optional
 
 import numpy as np
 import rasterio
+from affine import Affine
 from rasterio.errors import RasterioError
+from rasterio.features import rasterize
 from rasterio.warp import transform, transform_geom
 
 from src.area.area import CRS, GRID_M, READ_CACHE, near_shore
 from src.detection.conditions import conditions_at
 from src.detection.detector import CALM_DB, DETECTOR, STEP_M, Patch, brightness_of, find_patches, halve, was_tested_on
-from src.detection.kind import UNKNOWN, likely_type
+from src.detection.kind import AGREES, UNKNOWN, likely_type
 from src.detection.network import Network, load, run
 from src.detection.picture import draw
 from src.images import files
@@ -48,6 +50,7 @@ class PossibleSlick:
     wind_ms: Optional[float]        # only looked up for radar
     score: int
     picture: bytes              # a PNG for the person who judges it
+    network_agrees: Optional[bool] = None   # whether the network for radar images takes it for oil too
     likely_type: str = UNKNOWN
     type_confidence: Optional[str] = None
     type_reasons: List[str] = field(default_factory=list)
@@ -75,15 +78,14 @@ def check_image(image: Dict[str, Any]) -> CheckResult:
     with _opened(image) as file:
         bounds = tuple(file.bounds)
         network = load("radar") if was_tested_on(image["platform"]) and file.count == 2 else None
-        chance = _look(file, network) if network else None
         brightness, sea = brightness_of(file.read(1))
         wind_ms, ice_share = conditions.on_grid(bounds, STEP_M)
         # Below this brightness the satellite sees no waves. Of others we know it only if their owner says it.
         calm_db = CALM_DB if was_tested_on(image["platform"]) else image["noise_db"]
-        found = find_patches(brightness, sea, near_shore(bounds, STEP_M), wind_ms, ice_share, file.transform, calm_db,
-                             *() if chance is None else (chance, float(network.notes["oil_from"])))
+        found = find_patches(brightness, sea, near_shore(bounds, STEP_M), wind_ms, ice_share, file.transform, calm_db)
         del brightness, sea, wind_ms, ice_share
-        patches = _on_the_map(file, found.patches)
+        opinions = _second_opinion(file, network, found.patches) if network and found.patches else None
+        patches = _on_the_map(file, found.patches, opinions or [None] * len(found.patches))
 
     # The detector counts the sea that has data. Where data is missing, nobody can judge either.
     with_data = image["valid_share"]
@@ -96,12 +98,17 @@ def check_image(image: Dict[str, Any]) -> CheckResult:
     return CheckResult(
         result=result, checkable_share=checkable, left_out={**left_out, "no_data": round(1 - with_data, 3)},
         wind_low_ms=round(found.wind_low_ms, 1), wind_high_ms=round(found.wind_high_ms, 1),
-        weather_source=conditions.source, detector=DETECTOR if chance is None else network.name, patches=patches)
+        weather_source=conditions.source, detector=method(network.name if opinions else None), patches=patches)
 
 
-def _look(file: rasterio.DatasetReader, network: Network) -> Optional[np.ndarray]:
-    """How likely the network takes each point of 80 m for oil. None if the second band is missing in much of the image,
-    because the network has only learned from images with both."""
+def method(network: Optional[str]) -> str:
+    """The name of the rules that find dark patches, and of the network that gives a second opinion on them."""
+    return f"{DETECTOR} with {network}" if network else DETECTOR
+
+
+def _second_opinion(file: rasterio.DatasetReader, network: Network, patches: List[Patch]) -> Optional[List[bool]]:
+    """Whether the network takes each patch for oil too. None if it cannot say, because it has only learned from
+    images with both bands."""
     db, seen = None, None
     for band in (1, 2):
         power, known = halve(file.read(band))
@@ -112,11 +119,15 @@ def _look(file: rasterio.DatasetReader, network: Network) -> Optional[np.ndarray
         db[band - 1] = 10 * np.log10(np.maximum(power, 1e-6))
         db[band - 1][~known] = np.median(db[band - 1][known]) if known.any() else -22
         seen &= known
+    numbers = rasterize([(patch.outline, number) for number, patch in enumerate(patches, 1)], seen.shape,
+                        transform=file.transform @ Affine.scale(2), dtype="uint16")
     try:
-        return np.nan_to_num(run(network, db, seen)[0], copy=False)
-    except Exception:       # the rules can look through every image that the network can
-        logger.exception("The network for radar images failed, so the rules look for slicks.")
+        oil = run(network, db, seen & (numbers > 0))[0] >= float(network.notes["oil_from"])
+    except Exception:       # the finds are there without it too
+        logger.exception("The network for radar images failed, so there is no second opinion.")
         return None
+    points, marked = (np.bincount(numbers[where], minlength=len(patches) + 1)[1:] for where in (numbers > 0, oil))
+    return [bool(one >= AGREES * all_) for one, all_ in zip(marked, points)]
 
 
 @contextmanager
@@ -137,16 +148,18 @@ def _opened(image: Dict[str, Any]) -> Iterator[rasterio.DatasetReader]:
             raise CheckError("The stored file cannot be read as a radar image.") from None
 
 
-def _on_the_map(file: rasterio.DatasetReader, patches: List[Patch]) -> List[PossibleSlick]:
+def _on_the_map(file: rasterio.DatasetReader, patches: List[Patch], opinions: List[Optional[bool]]) -> List[PossibleSlick]:
     """The patches in longitude and latitude, each with its picture."""
     outlines = [transform_geom(CRS, "EPSG:4326", patch.outline, precision=5) for patch in patches]
-    slicks, kind = [], likely_type("radar")     # photos and maps of the same day are looked up later
-    for number, (patch, outline) in enumerate(zip(patches, outlines)):
+    slicks = []
+    for number, (patch, outline, agrees) in enumerate(zip(patches, outlines, opinions)):
+        kind = likely_type("radar", network=agrees)     # photos and maps of the same day are looked up later
         (lon,), (lat,) = transform(CRS, "EPSG:4326", [patch.centre[0]], [patch.centre[1]])
         slicks.append(PossibleSlick(
             outline=outline, centre_lat=round(lat, 5), centre_lon=round(lon, 5), area_km2=round(patch.area_km2, 2),
             length_km=round(patch.length_km, 1), contrast_db=round(patch.contrast_db, 1),
             wind_ms=round(patch.wind_ms, 1), score=patch.score,
             picture=draw(file, outline, outlines[:number] + outlines[number + 1:]),
-            likely_type=kind.type, type_confidence=kind.confidence, type_reasons=kind.reasons))
+            likely_type=kind.type, type_confidence=kind.confidence, type_reasons=kind.reasons,
+            network_agrees=agrees))
     return slicks

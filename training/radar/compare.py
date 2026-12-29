@@ -4,8 +4,8 @@ Compares the network for radar images with the fixed rules of the backend.
     python radar/compare.py <folder of the radar images> <folder of the oil masks> <network.pt> tune|exam [<limit>]
 
 Both get the same images, without wind, ice or a shore, because those are not published with them.
-"tune" shows the network for several limits, alone and together with the rules. The limit is chosen
-from that. "exam" is looked at once, with that limit. The network is only used if it wins there.
+"tune" shows the network for several limits, alone, together with the rules, and as a second opinion on
+the finds of the rules. The limit is chosen from that. "exam" is looked at once, with that limit.
 """
 
 from __future__ import annotations
@@ -22,11 +22,12 @@ from scipy import ndimage
 
 from images import Images, read
 from model import RadarNet
-from score import describe, regions
+from score import agreement, describe, regions
 from train import look
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "KazakhAI_ML_Gemini"))
 from src.detection.detector import DETECTOR, find_patches  # noqa: E402
+from src.detection.kind import AGREES  # noqa: E402
 
 LIMITS = (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 
@@ -56,6 +57,7 @@ def main(arguments: Sequence[str]) -> None:
     print(f"{DETECTOR:22s}", describe(rules, oil, kinds))
     for limit in [float(arguments[4])] if len(arguments) > 4 else LIMITS:
         print(f"network from {limit:<9}", describe(regions((chance >= limit) & known), oil, kinds))
+        print("  agrees with finds of the rules (of all)", agreement(rules, (chance >= limit) & known, oil, AGREES))
         if len(arguments) <= 4:
             both = regions(((chance >= limit) | ((chance >= limit / 2) & rules)) & known)
             print(f"  and the rules above {limit / 2:.2f}", describe(both, oil, kinds))

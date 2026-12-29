@@ -85,5 +85,5 @@ def test_health_says_which_ai_runs_and_how_fresh_the_data_is(api, db):
     assert health["photos"] == {"status": "on", **nothing}
     assert health["maps"]["status"] == "on"
     assert datetime.fromisoformat(health["maps"]["last_captured_at"]) == NOW - timedelta(hours=5)
-    assert list(health["active_models"].values())[:3] == ["radar-net-1", "photo-net-1", "colour-map-2"]
+    assert list(health["active_models"].values())[:3] == ["dark-patch-3 with radar-net-1", "photo-net-1", "colour-map-2"]
     assert health["images"]["last_stored"] is None

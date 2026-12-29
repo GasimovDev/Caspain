@@ -98,7 +98,7 @@ class Worker:
         if photos and "photo" in CHECKSUMS and not networks["photo"]:
             self._wrong_settings.append("The network for photos cannot be used, so photos are switched off.")
         if "radar" in CHECKSUMS and not networks["radar"]:
-            self._wrong_settings.append("The network for radar images cannot be used, so the fixed rules look for slicks.")
+            self._wrong_settings.append("The network for radar images cannot be used, so there is no second opinion on finds.")
         # What reads a photo or a map, and looks through it at once. The maps come from Copernicus, the photos do not.
         self.readers: Dict[str, Callable[[Dict[str, Any], Path, Path], DayRead]] = {}
         if maps and has_login():

@@ -14,7 +14,7 @@ from src.area.area import CRS, GRID_M
 from src.detection import evidence
 from src.detection.check import CheckResult, PossibleSlick
 from src.detection.evidence import name_finds
-from src.detection.kind import MapView
+from src.detection.kind import NETWORK_AGREES, NETWORK_DOUBTS, MapView
 from src.images import files
 from src.images.catalogue import CatalogueImage
 from tests.tests_support import PNG, store_image
@@ -33,9 +33,9 @@ def box(left, bottom, right, top):
 PLACE = box(LEFT + 4000, TOP - 8000, LEFT + 8000, TOP - 4000)       # 4 by 4 km
 
 
-def find(outline=PLACE):
+def find(outline=PLACE, **other):
     return PossibleSlick(outline=outline, centre_lat=40.6, centre_lon=50.6, area_km2=16.0, length_km=5.6, contrast_db=7.0,
-                         wind_ms=5.0, score=70, picture=PNG, likely_type="oil", type_confidence="low", type_reasons=["Radar"])
+                         wind_ms=5.0, score=70, picture=PNG, likely_type="oil", type_confidence="low", type_reasons=["Radar"], **other)
 
 
 @pytest.fixture
@@ -157,3 +157,13 @@ def test_a_file_that_is_damaged_stops_nothing(world, damage, caplog):
     file.unlink() if damage == "gone" else file.write_bytes(b"something else")
     name_finds(world.db, NOON)
     assert world.type()[:2] == ("oil", "low") and "P1" in caplog.text
+
+
+@pytest.mark.parametrize("opinion", [True, False, None])
+def test_the_opinion_of_the_radar_network_is_not_forgotten(db, world, opinion):
+    """Expected: naming the type again, because a cloudy photo came in, keeps what the radar network said."""
+    world.radar(patches=[find(network_agrees=opinion)])
+    assert name_finds(db, NOON) == 1
+    (row,) = db.finds_around(NOON, timedelta(days=30))
+    assert (row["likely_type"], row["type_confidence"]) == ("oil", "low")
+    assert (NETWORK_AGREES in row["type_reasons"], NETWORK_DOUBTS in row["type_reasons"]) == (opinion is True, opinion is False)

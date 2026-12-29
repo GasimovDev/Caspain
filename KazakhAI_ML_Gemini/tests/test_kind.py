@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from src.detection.kind import RADAR_ONLY, MapView, PhotoView, likely_type
+from src.detection.kind import NETWORK_AGREES, NETWORK_DOUBTS, RADAR_ONLY, MapView, PhotoView, likely_type
 
 WHEN = datetime(2026, 7, 13, 7, 26, tzinfo=timezone.utc)
 
@@ -18,6 +18,21 @@ def sea_map(seen=0.9, chlorophyll=(2.0, 1.0), mud=(1.5, 1.1), temp=None, **share
 def test_radar_alone_is_a_weak_sign_of_oil():
     kind = likely_type("radar")
     assert (kind.type, kind.confidence, kind.reasons) == ("oil", "low", [RADAR_ONLY])
+
+
+def test_the_opinion_of_the_radar_network_is_a_reason_but_no_proof():
+    """Of 30 Caspian finds that it confirmed only 6 looked like oil, and it doubted most of the spill of August 2025."""
+    kind = likely_type("radar", network=True)
+    assert (kind.type, kind.confidence, kind.reasons) == ("oil", "low", [RADAR_ONLY, NETWORK_AGREES])
+    kind = likely_type("radar", network=False)
+    assert (kind.type, kind.confidence, kind.reasons) == ("oil", "low", [RADAR_ONLY, NETWORK_DOUBTS])
+
+
+def test_the_radar_network_does_not_overrule_a_photo():
+    assert likely_type("radar", photo(algae=0.6), network=True).type == "algae"
+    assert likely_type("radar", photo(oil=0.8), network=False).confidence == "high"
+    mud = likely_type("radar", photo(muddy_water=0.9), network=True)
+    assert (mud.type, mud.confidence) == ("oil", "low")
 
 
 @pytest.mark.parametrize("source, seen, expected", [

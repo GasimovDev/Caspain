@@ -469,7 +469,7 @@ class Database:
     # Without a picture nobody can judge a patch, so it is not offered.
     _CANDIDATE = "EXISTS (SELECT 1 FROM patch_pictures WHERE patch_id = p.patch_id)"
     _FIND = ("p.patch_id, p.image_id, p.centre_lat, p.centre_lon, p.area_km2, p.length_km, p.contrast_db, p.wind_ms, "
-             f"p.score, p.likely_type, p.type_confidence, p.type_reasons, i.source, i.captured_at, i.platform, {_STATE}")
+             f"p.score, p.likely_type, p.type_confidence, p.type_reasons, p.network_agrees, i.source, i.captured_at, i.platform, {_STATE}")
     _NEWEST = "ORDER BY i.captured_at DESC, p.score DESC, p.patch_id"
 
     def candidates(self, state: str = "waiting", start: Optional[datetime] = None, end: Optional[datetime] = None,

@@ -30,7 +30,8 @@ from api.auth import (require_admin_key, require_reviewer, require_satellite, re
                       satellites_with_a_key, sending_problem)
 from api.responses import not_available  # noqa: E402
 from src.detection.colour_map import DETECTOR as MAP_DETECTOR  # noqa: E402
-from src.detection.detector import DETECTOR, was_tested_on  # noqa: E402
+from src.detection.check import method  # noqa: E402
+from src.detection.detector import was_tested_on  # noqa: E402
 from src.infrastructure.assets import haversine_km  # noqa: E402
 from src.review import ReviewError, no_such_find, review  # noqa: E402
 from src.storage.db import ANSWERS, open_database  # noqa: E402
@@ -247,7 +248,7 @@ def check_health() -> Dict[str, Any]:
         "region_coverage": "Caspian Sea Basin (EPSG:4326)",
         "storage_backend": "PostgreSQL",
         "active_models": {
-            "slick_detection": worker["networks"].get("radar", DETECTOR),
+            "slick_detection": method(worker["networks"].get("radar")),
             "photo_detection": worker["networks"].get("photo", "not_available") if worker["photos"] else "not_available",
             "map_detection": MAP_DETECTOR if worker["maps"] else "not_available",
             "drift_forecast": "not_available",

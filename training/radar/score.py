@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict
+from typing import Dict, Tuple
 
 import numpy as np
 from scipy import ndimage
@@ -39,3 +39,17 @@ def describe(marked: np.ndarray, oil: np.ndarray, kinds: np.ndarray) -> str:
     result = measure(marked, oil, kinds)
     return (f"oil found in {result['found']:.0%}, false on look-alikes {result['alarm_lookalike']:.0%}, on plain sea "
             f"{result['alarm_plain']:.0%}; area found {result['area_found']:.0%}, right {result['area_right']:.0%}")
+
+
+def agreement(rules: np.ndarray, network: np.ndarray, oil: np.ndarray, enough: float) -> Dict[str, Tuple[int, int]]:
+    """With how many of the right and of the wrong finds of the rules the network agrees, and how many there are.
+    It agrees if it marks `enough` of a find. A find is right if at least a tenth of it is oil."""
+    counts = {"right": [0, 0], "wrong": [0, 0]}
+    for marked, sure, real in zip(rules, network, oil):
+        numbers, count = ndimage.label(marked, np.ones((3, 3)))
+        points, agreed, true = (np.bincount(numbers[where], minlength=count + 1)[1:]
+                                for where in (marked, marked & sure, marked & real))
+        for right, agrees in zip(10 * true >= points, agreed >= enough * points):
+            counts["right" if right else "wrong"][0] += int(agrees)
+            counts["right" if right else "wrong"][1] += 1
+    return {kind: (agrees, all_) for kind, (agrees, all_) in counts.items()}

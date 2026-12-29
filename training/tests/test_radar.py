@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "radar"))
 images = pytest.importorskip("images")
-from score import describe, measure, regions  # noqa: E402
+from score import agreement, describe, measure, regions  # noqa: E402
 from train import with_slick  # noqa: E402
 
 
@@ -46,6 +46,14 @@ def test_finds_are_counted_by_image():
     assert (result["found"], result["alarm_lookalike"], result["alarm_plain"]) == (0.5, 0.5, 0)
     assert result["area_found"] == pytest.approx(169 / 3200) and result["area_right"] == pytest.approx(169 / 569)
     assert "oil found in 50%" in describe(marked, oil, kinds)
+
+
+def test_the_network_agrees_with_a_find_if_it_marks_enough_of_it():
+    rules, network, oil = (np.zeros((1, 20, 20), bool) for _ in range(3))
+    rules[0, 0:5, 0:10] = rules[0, 10:15, 0:10] = rules[0, 0:5, 12:20] = True       # two on oil, one not
+    oil[0, :5, 2:10] = oil[0, 10:15, 0:10] = True
+    network[0, 0, 0:10] = network[0, 10, 0:9] = network[0, 0:5, 12:20] = True       # 20%, 18% and all of them
+    assert agreement(rules, network, oil, 0.2) == {"right": (1, 2), "wrong": (1, 1)}
 
 
 def test_a_slick_from_a_public_image_can_lie_in_an_ordinary_one():

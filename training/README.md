@@ -13,7 +13,7 @@ The results are in [the plan of the AI](../docs/superpowers/plans/2026-12-29-pol
 - **One exception: Oil Rocks.** It is the only place in the Caspian where we found films on photos, so its windows are in both
   lists, from different days. How well the network finds oil in photos was therefore tested on days it never saw, but not on
   another place of the Caspian. The public exam has other places.
-- **A network is only used if it wins.** The one for radar has to beat the fixed rules of the detector on the exam list.
+- **A network only does what it proved it can do.** What came out of that is below, under "What the networks may do".
 - **Images of the Caspian count most.** Public images come from other seas. So 100 windows of the Caspian were chosen and
   outlined by hand for this project. One person of the team has checked the six windows with oil and found them right. The
   other outlines are the judgement of one AI.
@@ -23,6 +23,20 @@ The results are in [the plan of the AI](../docs/superpowers/plans/2026-12-29-pol
   When all of ours were without oil, the radar network learned to say "no oil" for anything that looks like ours, and
   still passed the public exam. So half of the ordinary radar pieces now get a real slick from a public image pasted in. After
   each training, look at places in the Caspian where oil is likely.
+
+## What the networks may do
+
+- **`photo-net-1` finds algae, and tells mud and clean water apart. It does not report oil.** On the public exam it was good
+  at oil (F1 0.94, where 1 is perfect), and on 40 windows of the Caspian it made no false one. But in whole photos of the
+  Caspian that it had never seen, most of its large oil finds were natural films in the glare of the sun. So it was exported
+  without `oil_from`, the limit above which it may report oil. Its algae only count where the water is normally clear.
+- **`radar-net-1` gives a second opinion. The fixed rules find the dark places.** On the public exam it beat the rules: 93%
+  of the oil against 88%, and 4% of the look-alikes taken for oil against 13%. On 24 images of the Caspian that were counted
+  by hand it did not: 74 finds against 69, with 4 of the 6 likely ones.
+- **Agreeing** means that on at least 20% of a find the network sees oil with a chance of 0.5 or more. On the public exam it
+  agreed with 99% of the right finds of the rules and with 21% of the wrong ones. In the counted images of the Caspian it
+  agreed with all 6 likely finds and with 24 of the other 63. But of the four pieces of the spill of August 2025 it only
+  agreed with one. So it helps to choose what to look at first, and it never hides a find or changes how sure the type is.
 
 ## What is here
 
@@ -66,8 +80,11 @@ python radar/train.py $D/radar $D/masks $D/radar.pt 25 4 1 $D/ordinary-radar $D/
 python maps/history.py $D/maps                        # about 80 units of Copernicus, needs its login
 python maps/normal.py $D/maps
 
-python export.py photo $D/photo.pt photo.onnx photo-net-1 oil_from=0.4 algae_from=0.8
+python export.py photo $D/photo.pt photo.onnx photo-net-1 algae_from=0.8
+python export.py radar $D/radar.pt radar.onnx radar-net-1 oil_from=0.5
 ```
+
+The tests run one file at a time, for example `python -m pytest tests/test_radar.py`.
 
 Give a new network a new name, and put its checksum into `CHECKSUMS` in
 [`network.py`](../KazakhAI_ML_Gemini/src/detection/network.py). A server never uses a file with another checksum.

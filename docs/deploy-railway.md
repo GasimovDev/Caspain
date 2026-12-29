@@ -164,14 +164,15 @@ To take a key away, delete that part from the setting and deploy again. The answ
 1. Open `https://<your address>/api/v1/candidates` for the list. Note the `patch_id` of a find.
 2. Open `https://<your address>/api/v1/candidates/<patch_id>/image`. On the left is the radar image, photo or map, on
    the right the same with the find in red and others in blue. The yellow bar is 10 km long. The list also says what found
-   it (`source`), and which type is likely and why.
+   it (`source`), and which type is likely and why. `network_agrees` `true` means that a trained network also takes it
+   for oil: look at those first, but `false` does not mean that it is none.
 3. Open `https://<your address>/docs`, press **Authorize**, paste your key and press **Authorize** again.
 4. Open `POST /api/v1/candidates/{patch_id}/review`, press **Try it out**, enter the number, and keep only the lines
    you need in the body, for example `{"answer": "not_oil"}`. Then press **Execute**.
 
 | Answer | When |
 | :--- | :--- |
-| `oil` | Radar: a clear dark shape with sharp edges, such as a line behind a ship or a spot that starts at a platform. Photo: shiny grey or brown threads, often from a platform |
+| `oil` | Radar: a clear dark shape with sharp edges, such as a line behind a ship or a spot that starts at a platform |
 | `algae` | Photo or map: green swirls and stripes that follow the currents |
 | `muddy_water` | Photo or map: a brown or milky plume, from a river or a shallow shore after wind |
 | `not_oil` | None of the three: calm water near the shore, wind stripes, waves, ice, clouds, the glitter of the sun, or a stripe across the whole image |

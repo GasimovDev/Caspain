@@ -29,12 +29,6 @@ class Sea:
     def look(self, **options):
         vv = np.where(self.no_data, 0, levels(self.db + self.grain)).astype(np.uint16)
         return find_patches(*brightness_of(vv), self.shore, self.wind.astype(np.float32), self.ice.astype(np.float32), PLACE, **options)
-    def chance(self, *places):
-        """What a network could say: 0.9 in these places and 0.05 elsewhere."""
-        result = np.full(self.shore.shape, 0.05, np.float32)
-        for place in places:
-            result[self.part(*place)] = 0.9
-        return result
 
 def line(**options):
     return Sea(**options).darken(10, 20, 20, 0.8, by=5)
@@ -194,25 +188,3 @@ def test_odd_number_of_rows():
                                              ("sentinel-10", False), ("my-sentinel-1a", False)])
 def test_which_satellites_the_detector_was_tested_on(platform, tested):
     assert was_tested_on(platform) is tested
-
-
-def test_with_a_network_its_marks_are_the_patches():
-    sea = Sea().darken(10, 5, 20, 0.8, by=5).darken(5, 20, 9, 9, by=1)
-    found = sea.look(chance=sea.chance((5, 20, 9, 9)), chance_from=0.5)     # it does not take the dark line for oil
-    (patch,) = found.patches                                                # but this place, too faint and wide for the rules
-    assert patch.area_km2 == pytest.approx(81, rel=0.05) and patch.score == 90
-    assert patch.contrast_db == pytest.approx(1, abs=0.6)
-    assert found.checkable_share > 0.99
-
-def test_small_or_unsure_marks_of_a_network_are_left_out():
-    sea = Sea()
-    assert sea.look(chance=sea.chance((5, 20, 0.7, 0.7)), chance_from=0.5).patches == []
-    assert sea.look(chance=sea.chance((5, 20, 5, 5)), chance_from=0.95).patches == []
-
-@pytest.mark.parametrize("reason, change", [("ice", lambda sea: sea.ice.fill(1)), ("wind", lambda sea: sea.wind.fill(1)),
-                                            ("shore", lambda sea: sea.shore.fill(True))])
-def test_a_network_does_not_judge_where_nobody_can(reason, change):
-    sea = Sea()
-    change(sea)
-    found = sea.look(chance=sea.chance((5, 20, 5, 5)), chance_from=0.5)
-    assert found.patches == [] and found.left_out[reason] == pytest.approx(1)
