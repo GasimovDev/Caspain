@@ -122,6 +122,7 @@ it, new images are listed as `waiting`.
 | `CORS_ORIGINS` | API | `*` | Comma-separated frontend addresses. |
 | `PORT` | API | `8000` | HTTP port. Railway sets it. |
 | `CDSE_CLIENT_ID`, `CDSE_CLIENT_SECRET` | worker | not set | Copernicus login (an OAuth client). |
+| `SENTINEL_1` | worker | `on` | `off` stops the search and the downloads of Sentinel-1 images. Then no Copernicus login is needed, and only images of other satellites are looked through. |
 | `BUCKET`, `ENDPOINT`, `REGION`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY` | both | not set | Storage bucket for the images, S3-compatible. The API needs it only to take in images of other satellites. |
 | `IMAGE_DIR` | both | not set | Folder for the images, for use on your own computer. Give both programs the same one. Without it and without `BUCKET`, no image is downloaded or taken in. |
 

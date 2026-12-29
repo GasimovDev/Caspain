@@ -75,6 +75,7 @@ Never put any of these in the repo or in a chat.
    | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
    | `CDSE_CLIENT_ID` | Client ID from Copernicus |
    | `CDSE_CLIENT_SECRET` | Client secret from Copernicus |
+   | `SENTINEL_1` | Leave it out. `off` works without Sentinel-1 and without the two Copernicus lines, see step 9. |
    | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `30`. Gives the worker time to hand back a half-finished image when it is replaced. |
 
 3. Open the bucket, then **Credentials**, then **Add to Service**, and pick `worker`. Do not choose read-only

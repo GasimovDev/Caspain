@@ -525,3 +525,55 @@ def test_stop_signal_ends_a_running_download_at_once(db, database_url, tmp_path)
     assert not half.exists()
     lines = process.stderr.read().splitlines()
     assert lines and all(line[:2] == "20" for line in lines)     # every line starts with the date
+
+# ------------------------------------------------------------------ Sentinel-1 on or off
+def received(db, name="K", captured=START - 5 * HOUR):
+    assert db.add_received(
+        {"image_id": name, "platform": "kazsar-1", "captured_at": captured, "footprint": {}, "sea_area_km2": 900.0,
+         "valid_share": 1.0, "noise_db": None, "original_sha256": "ef" * 32}, SavedFile(f"radar/{name}.tif", "cd" * 32, 9), START)
+
+@pytest.mark.parametrize("text", ["off", " OFF "])
+def test_without_sentinel_1_only_received_images_are_checked(world, db, monkeypatch, text):
+    monkeypatch.setenv("SENTINEL_1", text)
+    monkeypatch.delenv("CDSE_CLIENT_ID", raising=False)
+    db.add_images([picture(1)])                 # found before it was switched off
+    received(db)
+    world.catalogue, world.radar_problem = [picture(2)], LoginError("There is no Copernicus login.")
+    work(worker := world.worker())
+    assert world.windows == [] and world.fetched == [] and world.checked == ["K"] and world.refreshes == 1
+    status = db.worker_status()
+    assert (status["sentinel_1"], status["last_error"], status["last_loop_at"]) == (False, None, START)
+    assert db.count_images() == {"stored": 1, "waiting": 1} and worker.problem is None
+
+@pytest.mark.parametrize("text,problem", [(None, None), ("on", None), ("On", None), ("", None),
+                                          ("no", "SENTINEL_1 must be on or off. Until then it counts as on.")])
+def test_everything_but_off_counts_as_on(world, db, monkeypatch, text, problem):
+    monkeypatch.delenv("SENTINEL_1", raising=False)
+    if text is not None:
+        monkeypatch.setenv("SENTINEL_1", text)
+    world.catalogue = [picture(1)]
+    received(db)
+    work(world.worker())
+    assert world.fetched == [picture(1).image_id] and set(world.checked) == {"K", picture(1).image_id}
+    assert (db.worker_status()["sentinel_1"], db.worker_status()["last_error"]) == (True, problem)
+
+def test_received_images_are_checked_while_copernicus_is_away(world, db):
+    world.catalogue, world.radar_problem = [picture(1)], LoginError("There is no Copernicus login.")
+    received(db)
+    work(world.worker())
+    assert world.checked == ["K"]
+
+def test_past_period_without_sentinel_1(world, db, database_url, monkeypatch, capsys):
+    monkeypatch.setenv("SENTINEL_1", "off")
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    received(db)
+    for name in ("find_images", "fetch_image"):
+        monkeypatch.setattr(worker_module, name, lambda *a: pytest.fail("asked Copernicus"))
+    monkeypatch.setattr(worker_module, "check_image", world.check)
+    monkeypatch.setattr(worker_module.files, "check", lambda: None)
+    monkeypatch.setattr(worker_module.signal, "signal", lambda *a: None)
+    with pytest.raises(SystemExit) as end:
+        main(["--from", "2026-12-28", "--to", "2026-12-29"])
+    assert end.value.code is None and world.checked == ["K"]
+    assert capsys.readouterr().out.splitlines() == [
+        "Sentinel-1 is switched off by SENTINEL_1, so no images were fetched.", "Images: 1 stored", "Checks: 1 done"]
