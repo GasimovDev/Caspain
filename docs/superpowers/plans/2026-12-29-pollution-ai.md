@@ -19,7 +19,7 @@ Built and live since 29 December 2026 as version 3.5.0 ([pull request 7](https:/
 | The types are right in the Caspian | 8 of 10 types | 38 of 39 windows of days it never saw. None of them had algae | Yes, without algae |
 | Oil in photos is really oil | 7 of 10 finds | Of 9 finds in whole photos, 2 are clearly oil and at least 5 are wrong | **No**, photos do not report oil |
 | Algae and mud finds are real | 16 of 20 | 23 of 26 finds from the maps show it on a photo of the same day | Yes |
-| The live backend can carry it | Under 800 MB | At most 742 MB for the largest radar image, 597 MB for a photo | Yes |
+| The live backend can carry it | Under 800 MB | At most 742 MB for the largest radar image, 669 MB for a clear photo. The photo also passed with the memory limit of the server | Yes |
 
 **What the radar network does now.** The rules find the dark places, as before. The network then looks at each find and says whether it takes it for oil too. This is an addition to the plan, because the network is too good on public images to throw away and not good enough here to decide.
 
