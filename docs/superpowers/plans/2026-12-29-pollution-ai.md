@@ -6,6 +6,63 @@ After this step, the backend finds pollution with trained AI and says what it mo
 
 It is step 6 of the approved [Caspian backend design](../specs/2026-12-28-caspian-backend-design.md), moved before step 5, and made larger: the design had only oil, now the type is part of it.
 
+## Result
+
+Built on 29 December 2026 as version 3.5.0. The backend now names the likely type of each find: oil, algae or muddy water. Radar finds dark places, photos find algae, and the daily maps find algae and mud. Two pass marks were missed, so two things are less than hoped: photos do not report oil, and the radar network does not replace the rules.
+
+| Claim | Pass mark | Result | Passed? |
+| --- | --- | --- | --- |
+| The radar AI is better than the rules | More oil, no more false finds | On 511 public images: 93% of the oil against 88% for the rules. Look-alikes taken for oil: 4% against 13% | Yes |
+| It still finds the known spill | All pieces that the rules find | The network alone sees one of the four pieces | **No**, the rules stay |
+| It makes fewer mistakes in our sea | Fewer wrong finds than today, and the 6 likely ones stay | On the 24 images of April, July and October: 74 finds against 69, with 4 of the 6 likely ones | **No**, the rules stay |
+| The photo AI knows the types | F1 of 0.85 for oil, 0.90 for algae and mud | Oil 0.94, algae 0.96, mud 0.98 | Yes |
+| The types are right in the Caspian | 8 of 10 types | 38 of 39 windows of days it never saw. None of them had algae | Yes, without algae |
+| Oil in photos is really oil | 7 of 10 finds | Of 9 finds in whole photos, 2 are clearly oil and at least 5 are wrong | **No**, photos do not report oil |
+| Algae and mud finds are real | 16 of 20 | 23 of 26 finds from the maps show it on a photo of the same day | Yes |
+| The live backend can carry it | Under 800 MB | At most 742 MB for the largest radar image, 597 MB for a photo | Yes |
+
+**What the radar network does now.** The rules find the dark places, as before. The network then looks at each find and says whether it takes it for oil too. This is an addition to the plan, because the network is too good on public images to throw away and not good enough here to decide.
+
+- On public images it agrees with 99% of the right finds of the rules and with 21% of the wrong ones.
+- In the Caspian it agrees with all 6 likely finds, and with 24 of the other 63.
+- Of the four pieces of the spill of August 2025 it agrees with only one. So “no” proves nothing, and the backend says that in its reasons. The opinion hides no find and does not make “likely oil” any surer.
+
+**What did not go as planned**
+
+- **Good marks on public images were not enough.** The first photo network took thin clouds, contrails, ice and dry seabed for oil. The first radar network did the same with calm bays and wind shade. So both learned again, from ordinary images of the Caspian without oil: 695 pieces of photos and 1,213 of radar.
+- **The second radar network learned a shortcut.** All images that we had processed ourselves were without oil, so it said “no oil” for all of ours. It still passed the public exam. In a third training, half of these pieces got a real slick from a public image. This means that the public exam was looked at twice.
+- **On calm days in sun glare, Oil Rocks is full of natural films.** On 3 July 2026 the photo network took 55 to 132 km² of them for oil. More labelled photos of the Caspian could solve it.
+- **The first rules for algae on the maps were wrong.** None of 9 finds was real. The new rules were tested on the year 2024, which nobody had looked at.
+- **Photos see plants on the bottom of the shallow north as algae.** So photos report algae only where the water is normally clear. In the north only the maps do.
+- **Few people have checked our outlines.** One person looked at the six with oil, and all six were right. The other 94, and the counts above, are my own reading.
+
+**The review.** One fresh reviewer read the whole code and tried to break it, before the last training. Nothing was critical. Five of the six important findings are corrected, each with a test. The sixth stays: Oil Rocks is in the training and in the test, on different days, because films were found nowhere else. The second opinion was added after the review.
+
+- A find that touched two incidents joined only one of them.
+- A bloom that a person had judged came back as a new question after a small growth. Now it is asked again after a week, or at twice the size.
+- Places where the photo network was not sure still counted as proof for a type.
+- Muddy water on a photo could turn a radar find from oil into mud. But mud does not make the sea smooth.
+- Maps said “clouds” where in truth nobody knows yet what is normal.
+
+**Decisions I made while building**
+
+| Decision | What it costs if it is wrong |
+| --- | --- |
+| The radar network gives a second opinion, as described above | A reviewer gives it too much weight |
+| Mud comes only from the daily maps, and only where the sea is normally clear | A plume under 50 km², or one in the shallow north, is not reported |
+| Mud on the photo and algae on the map count as algae, with medium confidence | Some muddy places are called algae |
+| An incident of algae or mud stays active for 7 days, one of oil for 72 hours | A bloom that has ended is shown for up to a week |
+| If the radar network fails, only its opinion is missing | None that I know |
+| Each kind of incident has its own numbers: `SLICK-`, `ALGAE-`, `MUD-` | The frontend must not expect only `SLICK-` |
+
+**Known small faults, left for later**
+
+- If the archive of the photos is away for more than 31 hours, photos of that time are lost. If the worker is away for more than 3 days, `/health` does not list the photos it missed.
+- The search for new photos has no overall time limit.
+- `--from`, which fetches older images by hand, ends without an error if only the search for photos failed.
+
+How the networks were made, and what each may do, is in [`training/README.md`](../../../training/README.md).
+
 ## What works today, and what will be new
 
 | | Today | After this step |
@@ -107,7 +164,7 @@ Tell me if you want any of them different.
 | Oil Rocks is watched from now on, with 15 km of sea around it | You chose it when you approved this plan. It lay about 15 km outside the area, in Azerbaijan's waters | More finds for people to judge |
 | Algae and mud only when far above normal for the place and month | The north is always green and muddy. A fixed limit would report it every day | It needs the maps of the past two years, once |
 
-**Running costs.** The maps need about 220 units a month, and the radar about 6,300, of the 10,000 that Copernicus gives for free. The history needs about 260 units, once. Colour photos are free. The networks need about 10 seconds for a radar image and 1 minute for a photo of 100 by 100 km, measured on my machine.
+**Running costs.** The maps need about 220 units a month, and the radar about 6,300, of the 30,000 that Copernicus gives for free (the plan first said 10,000). The history needs about 260 units, once. Colour photos are free. The networks need about 10 seconds for a radar image and 1 minute for a photo of 100 by 100 km, measured on my machine.
 
 ## What changes in the API
 
