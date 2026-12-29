@@ -52,6 +52,10 @@ LONGEST_POSTPONED = timedelta(hours=48)
 
 # The drift forecast ends after this time. Later only a new image can tell where the oil is.
 INCIDENT_ACTIVE = timedelta(hours=72)
+# NOAA starts a run of its weather model every 6 hours, and the next one is complete about 5 hours after that.
+NEW_WIND_AFTER = timedelta(hours=11)
+# What the forecast writes into an incident.
+CALCULATED = ("priority_score", "urgency_classification", "coastline_distance_m", "in_protected_ecosystem_zone", "priority_factors")
 # A satellite takes the images of one pass within this time.
 SAME_PASS = timedelta(minutes=10)
 # What two different satellites see at one place within this time is most likely the same thing.
@@ -137,6 +141,13 @@ class Database:
             finally:
                 self._current.conn = outer
 
+    @contextmanager
+    def snapshot(self) -> Iterator[None]:
+        """Everything this thread reads inside is from the same moment, also if the worker stores something meanwhile."""
+        with self.transaction() as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            yield
+
     def _run(self, query: str, params: Sequence[Any] = ()) -> None:
         with self._connection() as conn:
             conn.execute(query, params)
@@ -180,24 +191,66 @@ class Database:
         return self._one(f"{query} RETURNING *", [row.get(c) for c in columns])
 
     def upsert_incident(self, incident: Dict[str, Any]) -> None:
+        """Writes what people said. The numbers of the forecast stay as they are."""
         self._save("incidents", (
             "incident_id", "location_name", "coordinates_lat", "coordinates_lon",
-            "pollution_type", "size_km2", "toxicity_score", "severity_index",
-            "detection_confidence", "priority_score", "urgency_classification",
-            "coastline_distance_m", "population_density_sqkm", "in_protected_ecosystem_zone",
-            "economic_impact_estimate_usd", "forecast_spread_rate_km2_day", "status", "detected_at",
-            "image_id", "confirmed_by", "confirmed_at",
+            "pollution_type", "size_km2", "toxicity_score", "severity_index", "detection_confidence",
+            "population_density_sqkm", "economic_impact_estimate_usd", "forecast_spread_rate_km2_day",
+            "status", "detected_at", "image_id", "confirmed_by", "confirmed_at",
         ), incident, key=("incident_id",))
 
     def withdraw_incident(self, incident_id: str) -> None:
         self._run("UPDATE incidents SET status = 'withdrawn' WHERE incident_id = %s", (incident_id,))
 
+    def forecasts_due(self, now: datetime) -> List[Dict[str, Any]]:
+        """The oil incidents that need a forecast, or a newer one. Those without any come first, then the newest.
+
+        Each has the `wind_run` and `made_at` of its last forecast. An old slick gets one forecast, because later
+        only a new image can tell where the oil is.
+        """
+        return self._all(
+            "SELECT i.*, f.wind_run, f.made_at FROM incidents i LEFT JOIN forecast_runs f USING (incident_id) "
+            "WHERE i.status = 'confirmed' AND i.pollution_type = 'oil_hydrocarbon' "
+            "AND (f.incident_id IS NULL OR (i.detected_at >= %s AND f.wind_run <= %s)) "
+            "ORDER BY (f.incident_id IS NOT NULL), i.detected_at DESC, i.incident_id", (now - INCIDENT_ACTIVE, now - NEW_WIND_AFTER))
+
+    def save_forecast(self, incident_id: str, run: Dict[str, Any], frames: Sequence[Dict[str, Any]] = (),
+                      risks: Sequence[Dict[str, Any]] = (), numbers: Optional[Dict[str, Any]] = None) -> None:
+        """Replaces the forecast of an incident, and what follows from it. `run` says how it was made, or why it could
+        not be made, and `numbers` go into the incident."""
+        with self.transaction():
+            self.forget_forecast(incident_id)
+            self._save("forecast_runs", ("incident_id", "made_at", "starts_at", "pieces", "wind_run", "wind_source", "under_ice", "shore",
+                                         "places", "settings", "problem"), {
+                "under_ice": False, **run, "incident_id": incident_id, "settings": Jsonb(run["settings"]),
+                "shore": Jsonb(run.get("shore", [])), "places": Jsonb(run.get("places", []))})
+            for frame in frames:
+                self.insert_forecast({**frame, "incident_id": incident_id})
+            for risk in risks:
+                self.upsert_risk_score({**risk, "incident_id": incident_id})
+            if numbers:
+                values = {**numbers, "priority_factors": Jsonb(numbers["priority_factors"])}
+                self._run(f"UPDATE incidents SET {', '.join(f'{column} = %s' for column in CALCULATED)} WHERE incident_id = %s",
+                          (*(values[column] for column in CALCULATED), incident_id))
+
+    def forget_forecast(self, incident_id: str) -> None:
+        with self.transaction():
+            for table in ("forecasts", "risk_scores", "forecast_runs"):
+                self._run(f"DELETE FROM {table} WHERE incident_id = %s", (incident_id,))
+            self._run(f"UPDATE incidents SET {', '.join(f'{column} = NULL' for column in CALCULATED)} WHERE incident_id = %s",
+                      (incident_id,))
+
+    def forecast_run(self, incident_id: str) -> Optional[Dict[str, Any]]:
+        """How the forecast of an incident was made, with the shores and places that the oil could reach."""
+        return self._one("SELECT * FROM forecast_runs WHERE incident_id = %s", (incident_id,))
+
     def insert_forecast(self, frame: Dict[str, Any]) -> None:
+        areas = {name: frame.get(name) and Jsonb(frame[name]) for name in ("likely_area", "possible_area")}
         self._save("forecasts", (
-            "incident_id", "horizon_week", "forecast_day", "centroid_lat", "centroid_lon",
+            "incident_id", "horizon_week", "forecast_day", "hours", "centroid_lat", "centroid_lon",
             "dispersion_radius_km", "spread_area_km2", "remaining_mass_tons",
-            "active_fraction", "beached_fraction", "confidence",
-        ), frame)
+            "active_fraction", "beached_fraction", "confidence", "likely_area", "possible_area",
+        ), {**frame, **areas})
 
     def delete_infrastructure_except(self, asset_ids: List[str]) -> None:
         """Deletes the assets that are no longer in the catalog, with their risk scores."""
@@ -208,11 +261,8 @@ class Database:
     def upsert_infrastructure(self, asset: Dict[str, Any]) -> None:
         self._save("infrastructure", (
             "asset_id", "name", "category", "subcategory", "country",
-            "coordinates_lat", "coordinates_lon", "replacement_value_usd", "description",
+            "coordinates_lat", "coordinates_lon", "replacement_value_usd", "description", "source",
         ), asset, key=("asset_id",))
-
-    def clear_risk_scores(self) -> None:
-        self._run("DELETE FROM risk_scores")
 
     def upsert_risk_score(self, score: Dict[str, Any]) -> None:
         self._save("risk_scores", (
@@ -558,27 +608,40 @@ class Database:
         return incident
 
     def all_incidents(self, withdrawn: bool = False) -> List[Dict[str, Any]]:
-        """The incidents that count, or only those that were withdrawn."""
+        """The incidents that count, or only those that were withdrawn. The active ones come first."""
         rows = self._all("SELECT * FROM incidents WHERE (status = 'withdrawn') = %s "
                          "ORDER BY priority_score DESC NULLS LAST, detected_at DESC, incident_id", (withdrawn,))
-        return [self._with_age(row) for row in rows]
+        return sorted(map(self._with_age, rows), key=lambda incident: incident["status"] != "active")
 
     def incident_by_id(self, incident_id: str) -> Optional[Dict[str, Any]]:
         row = self._one("SELECT * FROM incidents WHERE incident_id = %s", (incident_id,))
         return row and self._with_age(row)
 
-    def forecasts_for(self, incident_id: str) -> List[Dict[str, Any]]:
-        return self._all("SELECT * FROM forecasts WHERE incident_id = %s "
+    def forecasts_for(self, incident_id: str, areas: bool = False) -> List[Dict[str, Any]]:
+        """The steps of a forecast. The outlines of the areas are large, so they come only when asked for."""
+        return self._all("SELECT forecast_id, incident_id, horizon_week, forecast_day, hours, centroid_lat, centroid_lon, "
+                         "dispersion_radius_km, spread_area_km2, remaining_mass_tons, active_fraction, beached_fraction, confidence"
+                         f"{', likely_area, possible_area' if areas else ''} FROM forecasts WHERE incident_id = %s "
                          "ORDER BY horizon_week, forecast_day", (incident_id,))
+
+    def forecasts_summary(self) -> Dict[str, Any]:
+        """How many slicks have a forecast, how many wait for their first one, and how new the wind is."""
+        return self._one(
+            "SELECT (SELECT count(*) FROM forecast_runs WHERE problem IS NULL) AS made, "
+            "(SELECT count(*) FROM incidents LEFT JOIN forecast_runs f USING (incident_id) WHERE status = 'confirmed' "
+            "AND pollution_type = 'oil_hydrocarbon' AND f.incident_id IS NULL) AS waiting, "
+            "(SELECT max(wind_run) FROM forecast_runs) AS newest_wind_run")
 
     def all_assets(self) -> List[Dict[str, Any]]:
         return self._all("SELECT * FROM infrastructure ORDER BY category, name")
 
     def risk_scores(self, incident_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """What threatens the assets: from one incident, or from all that are active, because nobody knows where the oil
+        of an old one is."""
+        query = "SELECT r.*, i.detected_at FROM risk_scores r JOIN incidents i USING (incident_id)"
         if incident_id:
-            return self._all("SELECT * FROM risk_scores WHERE incident_id = %s "
-                             "ORDER BY risk_score DESC", (incident_id,))
-        return self._all("SELECT * FROM risk_scores ORDER BY risk_score DESC")
+            return self._all(f"{query} WHERE incident_id = %s ORDER BY risk_score DESC, asset_id", (incident_id,))
+        return self._all(f"{query} WHERE i.detected_at >= %s ORDER BY risk_score DESC, asset_id", (_active_since(),))
 
     def weather(self, limit: int) -> List[Dict[str, Any]]:
         return self._all("SELECT * FROM weather_history ORDER BY observed_at DESC, record_id "
@@ -659,7 +722,8 @@ class Database:
             "(SELECT count(*) FROM patches JOIN image_checks USING (image_id) JOIN images USING (image_id) "
             "WHERE source = 'radar' AND state = 'done') "
             "AS possible_slicks, "
-            "(SELECT coalesce(max(priority_score), 0) FROM incidents WHERE status = 'confirmed') AS max_priority_score")
+            "(SELECT coalesce(max(priority_score), 0) FROM incidents WHERE status = 'confirmed' AND detected_at >= %s) "
+            "AS max_priority_score", (_active_since(),))
         by_type = self._all("SELECT pollution_type, count(*) AS count FROM incidents WHERE status = 'confirmed' "
                             "GROUP BY pollution_type")
         states = dict.fromkeys(("waiting", *ANSWERS), 0)
@@ -678,6 +742,11 @@ class Database:
             "total_maintenance_savings_usd": None,
             "total_disruption_avoided_usd": None,
         }
+
+
+def _active_since() -> datetime:
+    """An oil slick that was seen before this is past."""
+    return datetime.now(timezone.utc) - INCIDENT_ACTIVE
 
 
 def open_database() -> Database:

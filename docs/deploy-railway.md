@@ -106,6 +106,7 @@ Press **Deploy**, wait a few minutes and open `https://<your address>/api/v1/hea
 | `maps.status`, `maps.last_captured_at` | `on`, and yesterday or today | `off` means that `MAPS` is `off` or that the Copernicus login is missing. The map of a day is fetched after 12:00 UTC. |
 | `database_counts.checks_waiting` | Goes down to 0 | The search for possible slicks waits for the wind, which comes a few hours after the image at the latest. `/api/v1/images` gives the reason for each image. |
 | `database_counts.checks_failed` | 0 | These images could not be looked through. `/api/v1/images?result=failed` says why. Step 7 tries them again. |
+| `forecasts.waiting` | 0. A forecast is ready some minutes after a reviewer has said "oil" | The worker's log says why. The most common reason is that NOAA's weather service is away for a while. The worker tries again after 30 minutes. |
 | `reviewing.status` | `ready` after step 8 | The `api` log says what is wrong with `REVIEWER_KEYS`. |
 | `database_counts.weather_records` | Above 0 | The weather service cannot be reached. Read the worker's logs. |
 
@@ -181,6 +182,9 @@ To take a key away, delete that part from the setting and deploy again. The answ
 If a slick has several pieces, answer the first one, copy the `incident_id` from the reply, and send it with the
 others: `{"answer": "oil", "incident_id": "SLICK-20261228-17"}`.
 
+An answer of `oil` starts the forecast. After some minutes, `/api/v1/incidents/<incident_id>` has the criticality
+(`priority_score`), and `/api/v1/incidents/<incident_id>/forecast?days=3` says where the oil can go.
+
 **How to correct an answer**
 
 Answer again. The latest answer counts, whoever gave it. If you joined a find to the wrong incident, `oil` alone puts it
@@ -231,9 +235,10 @@ that none of them counts.
 - Copernicus is free up to a monthly number of processing units, which its dashboard shows under **Configured**. Its
   documentation said 10,000 when this was built, and our account showed 30,000 on 29 December 2026. The worker stops at 9,000 and goes on the next month.
   New radar images need about 6,500 and the daily maps about 260. Photos cost nothing.
-- Railway's Hobby plan costs $5 a month and includes $5 of use. In a test the worker needed 125 MB of memory while
-  waiting, up to 300 MB while storing an image and up to 600 MB for a few seconds while looking through one, and the
-  API about 140 MB, or up to 500 MB while it takes in a large image of another satellite. Give both a limit of at least 1 GB. With the database that is roughly $4 to
+- Railway's Hobby plan costs $5 a month and includes $5 of use. In a test the worker needed 150 to 260 MB of memory
+  while waiting, up to 340 MB while making a forecast and up to 720 MB for a few seconds while looking through the largest
+  image. The `Dockerfile` sets `MALLOC_MMAP_THRESHOLD_` for that: without it the same test needed over 1 GB. The API needed
+  about 140 MB, or up to 500 MB while it takes in a large image of another satellite. Give both a limit of at least 1 GB. With the database that is roughly $4 to
   $5 a month at the prices of December 2026. Files cost $0.015 per GB a month, so a year of images adds less than $1
   a month. See [Railway's prices](https://railway.com/pricing). An
   [email alert](https://docs.railway.com/pricing/cost-control) warns you before it gets expensive. A hard limit also

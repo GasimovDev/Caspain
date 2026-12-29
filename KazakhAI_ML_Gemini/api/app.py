@@ -11,7 +11,7 @@ import logging
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated, Dict, Any, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Path as InPath, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -32,6 +32,7 @@ from api.responses import not_available  # noqa: E402
 from src.detection.colour_map import DETECTOR as MAP_DETECTOR  # noqa: E402
 from src.detection.check import method  # noqa: E402
 from src.detection.detector import was_tested_on  # noqa: E402
+from src.forecasting.settings import SETTINGS  # noqa: E402
 from src.infrastructure.assets import haversine_km  # noqa: E402
 from src.review import ReviewError, no_such_find, review  # noqa: E402
 from src.storage.db import ANSWERS, open_database  # noqa: E402
@@ -55,7 +56,7 @@ def _get_db():
 
 
 def _run_refresh() -> Dict[str, Any]:
-    """Prepares the database and recomputes risk scores."""
+    """Brings the list of assets up to date."""
     from src.pipeline.bootstrap import run_full_refresh
     return run_full_refresh(_get_db())
 
@@ -177,7 +178,7 @@ def _worker_is_alive(last_loop_at: Optional[datetime]) -> bool:
     return last_loop_at is not None and datetime.now(timezone.utc) - last_loop_at < WORKER_SILENT_AFTER
 
 
-API_VERSION = "3.5.0"
+API_VERSION = "3.6.0"
 
 # Initialize core FastAPI server app
 app = FastAPI(
@@ -251,8 +252,8 @@ def check_health() -> Dict[str, Any]:
             "slick_detection": method(worker["networks"].get("radar")),
             "photo_detection": worker["networks"].get("photo", "not_available") if worker["photos"] else "not_available",
             "map_detection": MAP_DETECTOR if worker["maps"] else "not_available",
-            "drift_forecast": "not_available",
-            "cleanup_priority": "not_available",
+            "drift_forecast": "available",
+            "cleanup_priority": "available",
         },
         "database_counts": db.stats(),
         "images": _images_summary(worker),
@@ -260,6 +261,7 @@ def check_health() -> Dict[str, Any]:
         "maps": _source_summary("map", worker["maps"]),
         "reviewing": {"status": "not_set_up" if reviewing_problem() else "ready", **db.waiting_for_review()},
         "sending": {"status": "not_set_up" if sending_problem() else "ready"},
+        "forecasts": db.forecasts_summary(),
         "background_scheduler": {
             "status": "active" if _worker_is_alive(worker["last_loop_at"]) else "stopped",
             "interval_seconds": int(REFRESH_EVERY.total_seconds()),
@@ -461,27 +463,90 @@ def get_incident_detail(incident_id: str) -> Dict[str, Any]:
             "total_active_incidents": sum(incident["status"] == "active" for incident in incidents),
             "incidents": incidents,
         }
-    incident = db.incident_by_id(incident_id)
+    with db.snapshot():
+        incident, run = db.incident_by_id(incident_id), db.forecast_run(incident_id)
+        pieces, frames, risks = db.patches_of_incident(incident_id), db.forecasts_for(incident_id), db.risk_scores(incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail=f"Incident {incident_id} not found.")
     return {
         "status": "success",
         "incident": incident,
         "pieces": [{key: value for key, value in _find_answer(piece).items() if key not in ("review_id", "reviewer", "reviewed_at")}
-                   for piece in db.patches_of_incident(incident_id)],
-        "forecasts": db.forecasts_for(incident_id),
-        "risk_scores": db.risk_scores(incident_id),
+                   for piece in pieces],
+        **_how_sure(max((frame["forecast_day"] for frame in frames), default=None), bool(run and run["under_ice"])),
+        "forecasts": frames,
+        "risk_scores": risks,
         "energy_impact": [],  # not measured yet
     }
 
 
-@app.get("/api/v1/incidents/{incident_id}/forecast", summary="Forecast data for one incident")
-def get_incident_forecast(incident_id: str) -> Dict[str, Any]:
+DAYS = (1, 2, 3, 7)
+# How many days of the forecast are wanted.
+Days = Annotated[int, Query(description="1, 2, 3 or 7. The first 3 days are the real forecast, 7 is a rough view.")]
+WEEK_WARNING = ("Only the first 3 days are a real forecast. What comes after them is a rough view: the wind is uncertain, and "
+                "nobody measures the currents. Look at a new satellite image before you act on it.")
+ICE_WARNING = "There is ice where the oil could go. Oil moves differently under ice, and this forecast cannot calculate that."
+
+
+def _how_sure(days: Optional[float], under_ice: bool) -> Dict[str, Any]:
+    """The labels and the warning that belong to a forecast of so many days. `days` is None if there is no forecast."""
+    if days is None:
+        return {"labels": [], "warning": None}
+    warnings = [text for text, shown in ((WEEK_WARNING, days > 3), (ICE_WARNING, under_ice)) if shown]
+    return {"labels": ["wind_only", "not_validated"], "warning": " ".join(warnings) or None}
+
+
+def _forecast(incident_id: str, days: int) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """What the two addresses for a forecast have in common, and how the forecast was made. Refuses with the reason if
+    there is none."""
+    if days not in DAYS:
+        raise HTTPException(status_code=422, detail="days must be 1, 2, 3 or 7. The wind is not known well enough for others.")
     db = _get_db()
-    forecasts = db.forecasts_for(incident_id)
-    if not forecasts:
-        raise HTTPException(status_code=404, detail=f"No forecast frames for {incident_id}.")
-    return {"status": "success", "incident_id": incident_id, "forecast": forecasts}
+    with db.snapshot():
+        incident, run = db.incident_by_id(incident_id), db.forecast_run(incident_id)
+        frames = db.forecasts_for(incident_id, areas=True)
+    if incident is None:
+        reason = f"Incident {incident_id} not found."
+    elif incident["status"] == "withdrawn":
+        reason = f"Incident {incident_id} was withdrawn, so it has no forecast."
+    elif incident["pollution_type"] != "oil_hydrocarbon":
+        reason = "There is no forecast for this type of pollution."
+    elif run is None:
+        reason = "The forecast is not ready yet. The worker makes it within some minutes after an answer of a reviewer."
+    else:
+        reason = run["problem"]
+    if reason:
+        raise HTTPException(status_code=404, detail=reason)
+    return {
+        "status": "success",
+        "incident_id": incident_id,
+        "days": days,
+        **_how_sure(days, run["under_ice"]),
+        "made_at": run["made_at"],
+        "starts_at": run["starts_at"],
+        "wind": {"source": run["wind_source"], "run": run["wind_run"]},
+        "under_ice": run["under_ice"],
+        "runs": run["settings"]["drift"]["runs"],
+        "forecast": [frame for frame in frames if frame["hours"] <= days * 24],
+        "shore": _within(run["shore"], days),
+        "places": _within(run["places"], days),
+        "attribution": "© OpenStreetMap contributors",
+    }, run
+
+
+def _within(reached: List[Dict[str, Any]], days: int) -> List[Dict[str, Any]]:
+    """The shores or places that the oil could reach in these days, the likeliest first."""
+    rows = [{**{key: value for key, value in one.items() if key != "chance"},
+             "chance_percent": round(one["chance"][str(days * 24)] * 100, 1),
+             "first_hour": one["first_hour"] if one["first_hour"] is not None and one["first_hour"] <= days * 24 else None}
+            for one in reached]
+    kept = [row for row in rows if row["chance_percent"] >= SETTINGS["reach"]["smallest_chance"] * 100]
+    return sorted(kept, key=lambda row: -row["chance_percent"])
+
+
+@app.get("/api/v1/incidents/{incident_id}/forecast", summary="Where the oil of one incident could go")
+def get_incident_forecast(incident_id: str, days: Days = 3) -> Dict[str, Any]:
+    return _forecast(incident_id, days)[0]
 
 
 @app.get("/api/v1/incidents/{incident_id}/risk", summary="Oil & gas risk scores for one incident")
@@ -489,7 +554,9 @@ def get_incident_risk(incident_id: str) -> Dict[str, Any]:
     db = _get_db()
     rows = db.risk_scores(incident_id)
     if not rows:
-        raise HTTPException(status_code=404, detail=f"No risk scores for {incident_id}.")
+        _forecast(incident_id, 3)       # if there is no forecast, this says why
+        raise HTTPException(status_code=404,
+                            detail="The forecast reaches no port, terminal, platform or water intake within 72 hours.")
     assets = {a["asset_id"]: a for a in db.all_assets()}
     enriched = [{**r, "asset": assets.get(r["asset_id"])} for r in rows]
     return {"status": "success", "incident_id": incident_id, "risk_scores": enriched}
@@ -513,6 +580,7 @@ def oil_gas_risk(
     category: Optional[str] = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
 ) -> Dict[str, Any]:
+    """The assets that the active slicks could reach within 72 hours, the most threatened first."""
     db = _get_db()
     rows = db.risk_scores()
     assets = {a["asset_id"]: a for a in db.all_assets()}
@@ -533,7 +601,7 @@ def oil_gas_risk(
     }
 
 
-@app.get("/api/v1/assets", summary="Oil & Gas / renewable infrastructure catalog")
+@app.get("/api/v1/assets", summary="Ports, terminals, platforms and water intakes")
 def list_assets(category: Optional[str] = None) -> Dict[str, Any]:
     db = _get_db()
     assets = db.all_assets()
@@ -589,19 +657,24 @@ def timeline(
     end_day: Optional[int] = Query(default=None, ge=0, le=35),
 ) -> Dict[str, Any]:
     db = _get_db()
-    events = []
+    events, under_ice = [], False
     incidents = [db.incident_by_id(incident_id)] if incident_id else db.all_incidents()
     for inc in incidents:
         if not inc:
             continue
-        for f in db.forecasts_for(inc["incident_id"]):
+        with db.snapshot():
+            run, frames = db.forecast_run(inc["incident_id"]), db.forecasts_for(inc["incident_id"])
+        for f in frames:
             day = float(f.get("forecast_day", 0))
             if start_day is not None and day < start_day:
                 continue
             if end_day is not None and day > end_day:
                 continue
+            under_ice = under_ice or run["under_ice"]
             events.append({
                 "incident_id": inc["incident_id"],
+                "status": inc["status"],
+                "detected_at": inc["detected_at"],
                 "location_name": inc.get("location_name"),
                 "pollution_type": inc.get("pollution_type"),
                 "priority_score": inc.get("priority_score"),
@@ -616,7 +689,9 @@ def timeline(
                 "beached_fraction": f.get("beached_fraction"),
             })
     events.sort(key=lambda e: (e["incident_id"], e["forecast_day"]))
-    return {"status": "success", "data_type": "timeline", "events": events, "count": len(events)}
+    return {"status": "success", "data_type": "timeline",
+            **_how_sure(max((event["forecast_day"] for event in events), default=None), under_ice),
+            "events": events, "count": len(events)}
 
 
 @app.get("/api/v1/weather", summary="Weather history records")
@@ -628,7 +703,7 @@ def weather_history(limit: int = Query(default=100, ge=1, le=1000)) -> Dict[str,
 # ===========================================================================
 # Admin / integration endpoints
 # ===========================================================================
-@app.post("/api/v1/admin/refresh", summary="Recompute risk scores and collect weather",
+@app.post("/api/v1/admin/refresh", summary="Refresh the list of assets and collect weather",
           dependencies=[Depends(require_admin_key)])
 def admin_refresh(body: Optional[RefreshRequest] = None) -> Dict[str, Any]:
     try:
@@ -648,8 +723,26 @@ def admin_weather(_: Optional[RefreshRequest] = None) -> Dict[str, Any]:
 
 
 @app.get("/api/v1/forecast/trajectory/{incident_id}", summary="Drift animation for one incident")
-def get_drift_prediction_map(incident_id: str) -> Dict[str, Any]:
-    raise HTTPException(status_code=404, detail=f"No drift forecast for {incident_id}.")
+def get_drift_prediction_map(incident_id: str, days: Days = 3) -> Dict[str, Any]:
+    """The same forecast as `/incidents/{incident_id}/forecast`, with the names that an animation needs."""
+    answer, run = _forecast(incident_id, days)
+    frames, drift = answer.pop("forecast"), run["settings"]["drift"]
+    particles = drift["runs"] * drift["particles"]
+    return {
+        **answer,
+        "data_type": "prediction_map_trajectory",
+        "simulation_metadata": {"origin_coordinates": [frames[0]["centroid_lat"], frames[0]["centroid_lon"]],
+                                "total_duration_days": days, "particle_count": particles},
+        "animation_frames": [{
+            "step": step,
+            "day": frame["forecast_day"],
+            "active_particles": particles - round(frame["beached_fraction"] * particles),
+            "beached_particles": round(frame["beached_fraction"] * particles),
+            "remaining_floating_oil_tons": None,        # a satellite does not see how thick the oil is
+            **{key: frame[key] for key in ("hours", "centroid_lat", "centroid_lon", "dispersion_radius_km", "spread_area_km2",
+                                           "likely_area", "possible_area")},
+        } for step, frame in enumerate(frames)],
+    }
 
 
 @app.get("/api/v1/heatmap/grid", summary="Regional risk map (not available yet)")

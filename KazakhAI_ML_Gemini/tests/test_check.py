@@ -1,8 +1,9 @@
 """One stored image is opened, looked through and turned into an answer."""
+import os
 import subprocess
 import sys
-import textwrap
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ from src.detection.kind import NETWORK_AGREES, NETWORK_DOUBTS
 from src.detection.network import Network
 from src.images import files
 
+HERE = Path(__file__).parent
 # Open sea on the grid of the images, 60 km west of Aktau.
 LEFT, TOP, KM = 440_000, 4_790_000, 25
 CAPTURED = datetime(2025, 8, 16, 2, 43, 53, tzinfo=timezone.utc)
@@ -152,8 +154,33 @@ def test_missing_weather_is_told_before_the_file_is_fetched(stored, monkeypatch)
     with pytest.raises(WeatherNotReady):
         check_image({**stored.save(), "file_key": "gone.tif"})
 
+# Three forecasts, each with the wind of a week for the whole world, as NOAA sends it.
+FORECASTS = """
+import re
+from datetime import datetime, timedelta, timezone
+from src.detection import conditions
+from src.forecasting.wind import wind_for
+from test_conditions import FIELDS, Answer, message
+sizes = dict(UGRD=5, VGRD=5, LAND=0, ICEC=0)
+parts = [message(np.random.default_rng(1).normal(0, sizes[name[:4]], (721, 1440)), west=-180, north=90) for name in FIELDS]
+starts = np.cumsum([0, *map(len, parts)])
+index = "".join(f"{n}:{start}:d=x:{name}:x:\\n" for n, (start, name) in enumerate(zip(starts, FIELDS), 1)).encode()
+content = b"".join(parts)
+def get(url, headers=None, **options):
+    if url.endswith(".idx"):
+        return Answer(200, index)
+    first, last = headers["Range"].removeprefix("bytes=").split("-")
+    return Answer(206, content[int(first):int(last) + 1 if last else None])
+conditions.requests.get = get
+for week in range(3):
+    start = datetime(2026, 12, 1, 2, 43, tzinfo=timezone.utc) + timedelta(days=8 * week)
+    wind_for(start, 168, start + timedelta(hours=9))
+"""
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the memory use from /proc")
-def test_largest_image_fits_in_the_server(stored):
+@pytest.mark.parametrize("before", ["", FORECASTS], ids=["alone", "after forecasts"])
+def test_largest_image_fits_in_the_server(stored, before):
     """The worker on Railway has 1 GB of memory for everything. The largest box around 33 seconds
     of the watched sea has 47 million points, and a net of dark lines makes one very large patch."""
     tile = np.random.default_rng(1).normal(-18, 1.2, (550, 550))
@@ -169,25 +196,33 @@ def test_largest_image_fits_in_the_server(stored):
                 row[-20:, 1500:4000] -= 3000
             out.write(row, 1, window=((top, top + 550), (0, 6050)))
     saved = files.save(path, "large.tif")
-    script = textwrap.dedent(f"""
-        import time
-        import numpy as np
-        from affine import Affine
-        import src.worker
-        import src.detection.check as check
-        from src.detection.conditions import Conditions
-        squares = np.ones((40, 40), np.float32)
-        check.conditions_at = lambda when: Conditions(squares * 6, squares * 0, Affine(0.25, 0, 46, 0, -0.25, 48), "test")
-        began = time.monotonic()
-        found = check.check_image(dict(image_id="A", platform="sentinel-1a", captured_at=None, file_key="large.tif", file_sha256="{saved.sha256}", valid_share=1))
-        seconds = round(time.monotonic() - began)
-        status = dict(line.split(":", 1) for line in open("/proc/self/status"))
-        print(int(status["VmHWM"].split()[0]) // 1024, seconds, max(patch.length_km for patch in found.patches))
-    """)
-    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=100)
+    script = """
+import time
+import numpy as np
+from affine import Affine
+import src.worker
+import src.detection.check as check
+from src.detection.conditions import Conditions
+""" + before + f"""
+squares = np.ones((40, 40), np.float32)
+check.conditions_at = lambda when: Conditions(squares * 6, squares * 0, Affine(0.25, 0, 46, 0, -0.25, 48), "test")
+began = time.monotonic()
+found = check.check_image(dict(image_id="A", platform="sentinel-1a", captured_at=None, file_key="large.tif", file_sha256="{saved.sha256}", valid_share=1))
+seconds = round(time.monotonic() - began)
+status = dict(line.split(":", 1) for line in open("/proc/self/status"))
+print(int(status["VmHWM"].split()[0]) // 1024, seconds, max(patch.length_km for patch in found.patches))
+"""
+    settings = {**os.environ, **server_settings(), "PYTHONPATH": os.pathsep.join([str(HERE.parent), str(HERE)])}
+    done = subprocess.run([sys.executable, "-c", script], env=settings, capture_output=True, text=True, timeout=100)
     assert done.returncode == 0, done.stderr
     megabytes, seconds, longest = map(float, done.stdout.split())
     assert megabytes < 700 and seconds < 60 and longest > 92, done.stdout
+
+
+def server_settings():
+    """The settings that the Dockerfile gives to the worker."""
+    lines = (HERE.parents[1] / "Dockerfile").read_text().replace("\\\n", " ").splitlines()
+    return dict(pair.split("=", 1) for line in lines if line.startswith("ENV ") for pair in line.split()[1:])
 
 
 class Opinion:

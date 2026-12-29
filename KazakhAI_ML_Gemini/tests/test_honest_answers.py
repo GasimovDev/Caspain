@@ -35,8 +35,7 @@ def test_detection_does_not_invent_oil(client):
 def test_health_makes_no_accuracy_claim(client):
     body = client.get("/api/v1/health").json()
     assert body["active_models"] == {"slick_detection": "dark-patch-3", "photo_detection": "not_available",
-        "map_detection": "not_available", "drift_forecast": "not_available",
-                                     "cleanup_priority": "not_available"}
+        "map_detection": "not_available", "drift_forecast": "available", "cleanup_priority": "available"}
     assert "IoU" not in str(body) and "streamed_checkpoints" not in body
 
 def test_dollar_values_are_null(client):
@@ -44,7 +43,7 @@ def test_dollar_values_are_null(client):
     assert stats["total_maintenance_savings_usd"] is None
     assert stats["total_disruption_avoided_usd"] is None
     assets = client.get("/api/v1/assets").json()["assets"]
-    assert len(assets) == 21 and all(a["replacement_value_usd"] is None for a in assets)
+    assert len(assets) == 25 and all(a["replacement_value_usd"] is None for a in assets)
 
 def test_no_demo_ids_left_in_code():
     root = Path(__file__).resolve().parent.parent

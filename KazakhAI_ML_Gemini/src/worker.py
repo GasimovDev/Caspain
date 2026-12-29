@@ -1,6 +1,7 @@
 """
 The worker: finds new radar images, downloads them, looks for possible slicks in them, does the
-same with colour photos and daily maps of the water, and keeps weather and risk fresh.
+same with colour photos and daily maps of the water, forecasts where confirmed oil can go, and
+keeps the weather fresh.
 
     python -m src.worker                                      runs until it is stopped
     python -m src.worker --from 2025-08-16 --to 2025-08-18    fetches a past period and ends
@@ -33,6 +34,7 @@ from src.detection.day_map import DayRead, check_day
 from src.detection.evidence import name_finds
 from src.detection.network import CHECKSUMS, load
 from src.detection.photo import check_photo
+from src.forecasting.run import make_forecast
 from src.images import files
 from src.images.catalogue import CatalogueError, CatalogueImage, Found, find_images, search_window
 from src.images.ocean_colour import list_days
@@ -55,6 +57,8 @@ REFUSED_WAITS = 3 * PAUSE
 NOTE_PAUSES = (5, 15, 40)
 # Photos and maps appear within a day. Those of the days before are looked for again, in case something was away.
 LOOK_BACK = timedelta(days=3)
+# How long a forecast waits that could not be made, or for which NOAA has no newer wind yet.
+FORECAST_WAITS = timedelta(minutes=30)
 # Copernicus gives at least 10,000 processing units a month for free.
 MONTHLY_UNITS = 9000
 
@@ -78,7 +82,7 @@ def refresh_everything(db: Database) -> None:
 class Worker:
     def __init__(self, db: Database, clock: Optional[Callable[[], datetime]] = None,
                  find: Any = None, fetch: Any = None, check_files: Any = None, refresh: Any = None,
-                 check: Any = None):
+                 check: Any = None, forecast: Any = None):
         self._db = db
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._find = find or find_images
@@ -86,6 +90,8 @@ class Worker:
         self._check_files = check_files or files.check
         self._refresh = refresh or refresh_everything
         self._check = check or check_image
+        self._forecast = forecast or make_forecast
+        self._forecast_waits: Dict[Tuple[Any, ...], datetime] = {}
         self._next_search = self._next_refresh = self._paused_until = datetime.min.replace(tzinfo=timezone.utc)
         self.problem: Optional[str] = None  # the last one that was reported
         self.sentinel_1, *wrong = _switch("SENTINEL_1")
@@ -129,8 +135,8 @@ class Worker:
                 time.sleep(REST_SECONDS)
 
     def tick(self) -> bool:
-        """Does what is due, with at most one radar image, one check, one map and one photo. True if there may be
-        more to do."""
+        """Does what is due, with at most one radar image, one check, one forecast, one map and one photo. True if
+        there may be more to do."""
         now = self._clock()
         self._db.worker_alive(now, self.sentinel_1, "photo" in self.readers, "map" in self.readers, self.networks)
         self._db.recover_stuck(now)
@@ -148,8 +154,9 @@ class Worker:
             except Exception as exc:
                 logger.exception("Refresh failed.")
                 self._report(f"The weather and risk refresh failed: {type(exc).__name__}")
+        busy = self._forecast_next()        # somebody confirmed oil and waits for it, so it comes first
         downloaded = self.sentinel_1 and self._download_next()
-        busy = self._check_next() or downloaded
+        busy = self._check_next() or downloaded or busy
         for source in self.readers:
             busy = self._read_next(source) or busy
         return busy
@@ -212,6 +219,29 @@ class Worker:
             except Exception as exc:
                 logger.exception("Photo search failed.")
                 self._report(f"The photo search failed: {type(exc).__name__}")
+
+    def _forecast_next(self) -> bool:
+        """Makes one forecast that is due. True if another one is."""
+        now = self._clock()
+        self._forecast_waits = {key: until for key, until in self._forecast_waits.items() if until > now}
+        due = {(incident["incident_id"], incident["made_at"], incident["size_km2"]): incident
+               for incident in self._db.forecasts_due(now)}
+        ready = [key for key in due if key not in self._forecast_waits]
+        if not ready:
+            return False
+        name, problem, made = ready[0][0], None, False
+        try:
+            made = self._forecast(self._db, due[ready[0]], now)
+        except ConditionsError as exc:
+            problem = str(exc)
+        except Exception as exc:
+            logger.exception(f"{name}: no forecast.")
+            problem = f"Unexpected error: {type(exc).__name__}"
+        if problem:
+            self._report(f"{name} has no new forecast: {problem}")
+        if not made:
+            self._forecast_waits[ready[0]] = now + FORECAST_WAITS
+        return len(ready) > 1
 
     def _may_fetch(self, source: str, now: datetime, period: Optional[Tuple[datetime, datetime]]) -> bool:
         """Whether an image waits, and nothing is in the way of keeping it."""

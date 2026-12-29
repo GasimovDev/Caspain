@@ -18,6 +18,7 @@ from affine import Affine
 from rasterio.errors import RasterioError
 from rasterio.io import MemoryFile
 from rasterio.warp import transform
+from rasterio.windows import Window
 from scipy import ndimage
 
 from src.area.area import CRS, Bounds
@@ -39,6 +40,10 @@ class ConditionsError(RuntimeError):
 
 class WeatherNotReady(ConditionsError):
     """The weather is not there yet, or the service is away. A later try may work."""
+
+
+class NoWind(WeatherNotReady):
+    """The service answered that it has no wind for this time. For an old slick that will not change."""
 
 
 @dataclass(frozen=True)
@@ -78,7 +83,7 @@ def conditions_at(when: datetime) -> Conditions:
         run = newest - back * RUN_EVERY
         ahead = int((hour - run).total_seconds() // 3600)
         address = ADDRESS.format(run=run, hour=ahead)
-        places = _places(address)
+        places = find_fields(address)
         if places:
             return _read(address, places, f"NOAA GFS, run of {run:%Y-%m-%d %H}:00 UTC, hour {ahead}")
     raise WeatherNotReady(f"NOAA has no weather for {hour:%Y-%m-%d %H}:00 UTC yet.")
@@ -98,7 +103,7 @@ def _get(address: str, part: Optional[str] = None) -> requests.Response:
     raise WeatherNotReady(f"NOAA's weather service answered HTTP {answer.status_code}")
 
 
-def _places(address: str) -> Optional[Dict[str, str]]:
+def find_fields(address: str) -> Optional[Dict[str, str]]:
     """Where each needed field is in the file, or None if the file is not complete yet."""
     answer = _get(address + ".idx")
     if answer.status_code != 200:
@@ -113,7 +118,12 @@ def _places(address: str) -> Optional[Dict[str, str]]:
     return {name: places[field] for name, field in FIELDS.items()}
 
 
-def _read(address: str, places: Dict[str, str], source: str) -> Conditions:
+def read_fields(address: str, places: Dict[str, str],
+                box: Optional[Tuple[float, float, float, float]] = None) -> Tuple[Dict[str, np.ndarray], Affine]:
+    """The named fields of a file, and where their squares are. Impossible values are an error.
+
+    They are of the whole world, or only of the squares that `box` (west, south, east, north) touches.
+    """
     fields, grid = {}, None
     for name, part in places.items():
         answer = _get(address, part)
@@ -121,16 +131,37 @@ def _read(address: str, places: Dict[str, str], source: str) -> Conditions:
             raise ConditionsError("NOAA's weather service did not send the part of a file that was asked for.")
         try:
             with MemoryFile(answer.content) as memory, memory.open() as file:
-                fields[name], place = file.read(1), (file.shape, file.transform)
+                place = file.shape, file.transform
+                window = box and _window(box, *place)
+                fields[name] = file.read(1, window=window)
         except RasterioError:
             raise ConditionsError("The weather file is damaged.") from None
         grid = grid or place
         if place != grid:
             raise ConditionsError("The fields of the weather file do not fit together.")
-
-    wind, ice, sea = np.hypot(fields["east"], fields["north"]), fields["ice"], fields["land"] < 0.5
-    if not (np.isfinite(wind).all() and wind.max() <= STRONGEST_WIND_MS
-            and 0 <= ice.min() <= ice.max() <= 1 and sea.any()):
+    wind, ice = np.hypot(fields["east"], fields["north"]), fields["ice"]
+    if not (np.isfinite(wind).all() and wind.max() <= STRONGEST_WIND_MS and 0 <= ice.min() <= ice.max() <= 1):
         raise ConditionsError("The weather file has impossible values.")
-    nearest = ndimage.distance_transform_edt(~sea, return_distances=False, return_indices=True)
-    return Conditions(wind_ms=wind[tuple(nearest)], ice_share=ice[tuple(nearest)], transform=grid[1], source=source)
+    return fields, grid[1] @ Affine.translation(window.col_off, window.row_off) if box else grid[1]
+
+
+def _window(box: Tuple[float, float, float, float], shape: Tuple[int, int], grid: Affine) -> Window:
+    west, south, east, north = box
+    (left, top), (right, bottom) = ~grid @ (west, north), ~grid @ (east, south)
+    if left < 0 or top < 0 or bottom > shape[0] or right > shape[1]:
+        raise ConditionsError("The weather file does not cover the place.")
+    return Window.from_slices((int(top), int(np.ceil(bottom))), (int(left), int(np.ceil(right))))
+
+
+def nearest_sea(land: np.ndarray) -> Tuple[np.ndarray, ...]:
+    """For each square the row and column of the nearest one at sea, where the wind is not slowed by the land."""
+    if (land >= 0.5).all():
+        raise ConditionsError("The weather file has impossible values.")
+    return tuple(ndimage.distance_transform_edt(land >= 0.5, return_distances=False, return_indices=True))
+
+
+def _read(address: str, places: Dict[str, str], source: str) -> Conditions:
+    fields, grid = read_fields(address, places)
+    nearest = nearest_sea(fields["land"])
+    return Conditions(wind_ms=np.hypot(fields["east"], fields["north"])[nearest], ice_share=fields["ice"][nearest],
+                      transform=grid, source=source)

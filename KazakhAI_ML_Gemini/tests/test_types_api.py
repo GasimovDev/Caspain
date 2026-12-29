@@ -77,8 +77,8 @@ def test_health_says_which_ai_runs_and_how_fresh_the_data_is(api, db):
     health = api.get("health")
     assert (health["photos"], health["maps"]) == ({"status": "off", **nothing}, {"status": "off", **nothing})
     assert health["active_models"] == {"slick_detection": "dark-patch-3", "photo_detection": "not_available",
-                                       "map_detection": "not_available", "drift_forecast": "not_available",
-                                       "cleanup_priority": "not_available"}
+                                       "map_detection": "not_available", "drift_forecast": "available",
+                                       "cleanup_priority": "available"}
     api.add("map", "S3-2026-12-28", NOW - timedelta(hours=5), find("algae"))
     db.worker_alive(NOW, True, True, True, {"radar": "radar-net-1", "photo": "photo-net-1"})
     health = api.get("health")
