@@ -16,7 +16,7 @@ import io
 import json
 import tarfile
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -26,8 +26,10 @@ import requests
 from rasterio.enums import Resampling
 from rasterio.errors import RasterioError
 from rasterio.io import MemoryFile
+from rasterio.warp import transform_geom
 
-from src.area.area import CRS, FOLDER, Bounds
+from src.area.area import CRS, FOLDER, GRID_M, Bounds, sea_mask
+from src.images.catalogue import CatalogueImage
 from src.images.radar import Copernicus, RadarError, crs_address
 
 STEP_M = 500
@@ -35,6 +37,8 @@ HEAT_STEP_M = 1000              # the sensor for heat sees no finer
 NORMAL_STEP_M = 2500            # of the maps of what is normal. The service gives no more than 3000
 BOX_M = 5000                    # the box around the sea is a multiple of this, so that all three fit into it
 KELVIN = 273.15
+PASS_HOUR = 7                   # UTC. Sentinel-3 passes the Caspian between about 6:20 and 7:40,
+READY_HOUR = 12                 # and the images are published about two hours later
 
 # Runs at Copernicus for every pixel. A value of 0 means that nothing was seen, because of clouds, land,
 # strong glare, or no pass. Chlorophyll (mg/m3) and mud (g/m3) come as their logarithm to base 10.
@@ -92,6 +96,24 @@ def map_bounds() -> Bounds:
     rows, columns = np.flatnonzero(seen.any(axis=1)), np.flatnonzero(seen.any(axis=0))
     return tuple(float(side) for side in (left + (columns[0] - 1) * BOX_M, top - (rows[-1] + 2) * BOX_M,
             left + (columns[-1] + 2) * BOX_M, top - (rows[0] - 1) * BOX_M))
+
+
+def list_days(start: datetime, end: datetime, now: datetime) -> List[CatalogueImage]:
+    """The maps of the days in a period, as far as they can be there already."""
+    left, bottom, right, top = map_bounds()
+    ring = [(left, top), (right, top), (right, bottom), (left, bottom), (left, top)]
+    footprint = transform_geom(CRS, "EPSG:4326", {"type": "Polygon", "coordinates": [ring]}, precision=5)
+    first = start.astimezone(timezone.utc).replace(hour=PASS_HOUR, minute=0, second=0, microsecond=0)
+    moments = [first + timedelta(days=number) for number in range((end - start).days + 2)]
+    return [CatalogueImage(
+        image_id=f"S3-{moment:%Y-%m-%d}", platform="sentinel-3", captured_at=moment, capture_ended_at=moment, published_at=None,
+        orbit_direction="descending", relative_orbit=None, footprint=footprint, sea_area_km2=_watched_km2())
+        for moment in moments if start <= moment < end and now >= moment.replace(hour=READY_HOUR)]
+
+
+@lru_cache(maxsize=1)
+def _watched_km2() -> float:
+    return round(float(sea_mask(map_bounds()).sum()) * GRID_M ** 2 / 1e6, 1)
 
 
 def _ask(service: Copernicus, kind: str, script: str, layers: int, day: date, bounds: Bounds, step_m: int,

@@ -281,9 +281,14 @@ class Database:
                   (now, saved.key, saved.sha256, saved.bytes, result.valid_share, result.units_spent,
                    image["image_id"], image["attempts"]))
 
-    def image_read(self, image: Dict[str, Any], saved: SavedFile, units: float, found: CheckResult, now: datetime) -> None:
-        """Notes a photo or a map. It is looked through while it is read, so its finds come with it."""
+    def image_read(self, image: Dict[str, Any], saved: SavedFile, units: float, found: CheckResult, now: datetime,
+                   captured_at: Optional[datetime] = None) -> None:
+        """Notes a photo or a map. It is looked through while it is read, so its finds come with it.
+        Of a map the exact time is only known then."""
+        image = {**image, "captured_at": captured_at or image["captured_at"]}
         with self.transaction(lock=LOCK_REVIEW) as conn:
+            conn.execute("UPDATE images SET captured_at = %s, capture_ended_at = greatest(capture_ended_at, %s) "
+                         "WHERE image_id = %s", (image["captured_at"], image["captured_at"], image["image_id"]))
             self.image_stored(image, saved, FetchResult(units, found.checkable_share), now)
             check = conn.execute("UPDATE image_checks SET state = 'checking', attempts = attempts + 1, started_at = %s "
                                  "WHERE image_id = %s AND state = 'waiting' RETURNING attempts", (now, image["image_id"])).fetchone()
@@ -390,7 +395,7 @@ class Database:
         the earlier find at this place yet, the new one takes its place."""
         earlier = self._all(
             f"SELECT p.patch_id, p.outline, r.answer FROM {self._JUDGED} WHERE i.source = 'map' AND i.image_id <> %s "
-            "AND p.likely_type = %s AND i.captured_at BETWEEN %s AND %s ORDER BY p.patch_id",
+            "AND p.likely_type IN (%s, 'unknown') AND i.captured_at BETWEEN %s AND %s ORDER BY p.patch_id",
             (image["image_id"], patch.likely_type, image["captured_at"] - SAME_BLOOM, image["captured_at"] + SAME_BLOOM))
         there = [find for find in earlier if overlap(find["outline"], patch.outline)]
         if any(find["answer"] for find in there):
@@ -514,10 +519,14 @@ class Database:
 
     # ------------------------------------------------------------- the worker itself
     def worker_status(self) -> Dict[str, Any]:
-        return self._one("SELECT last_loop_at, last_search_at, last_error, last_error_at, sentinel_1 FROM worker_status")
+        return self._one("SELECT last_loop_at, last_search_at, last_error, last_error_at, sentinel_1, photos, maps, networks "
+                         "FROM worker_status")
 
-    def worker_alive(self, now: datetime, sentinel_1: bool = True) -> None:
-        self._run("UPDATE worker_status SET last_loop_at = %s, sentinel_1 = %s", (now, sentinel_1))
+    def worker_alive(self, now: datetime, sentinel_1: bool = True, photos: bool = False, maps: bool = False,
+                     networks: Optional[Dict[str, str]] = None) -> None:
+        """Notes that the worker runs, what it looks for, and which trained networks it uses."""
+        self._run("UPDATE worker_status SET last_loop_at = %s, sentinel_1 = %s, photos = %s, maps = %s, networks = %s",
+                  (now, sentinel_1, photos, maps, Jsonb(networks or {})))
 
     def search_done(self, now: datetime) -> None:
         self._run("UPDATE worker_status SET last_search_at = %s", (now,))

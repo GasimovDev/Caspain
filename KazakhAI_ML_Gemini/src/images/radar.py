@@ -106,6 +106,11 @@ def to_db(stored: np.ndarray) -> np.ndarray:
     return np.where(stored == 0, np.nan, stored / 500.0 - 60.0)
 
 
+def has_login() -> bool:
+    """Whether the settings have a login for Copernicus. Whether it is right shows the first request."""
+    return all(os.environ.get(name, "").strip() for name in ("CDSE_CLIENT_ID", "CDSE_CLIENT_SECRET"))
+
+
 class Copernicus:
     """Logs in, sends requests, repeats them when that can help, and counts the units."""
 

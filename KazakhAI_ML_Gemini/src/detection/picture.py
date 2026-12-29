@@ -22,13 +22,15 @@ from rasterio.windows import from_bounds
 from rasterio.windows import transform as window_transform
 from scipy import ndimage
 
-from src.area.area import CRS
+from src.area.area import CRS, Bounds
 from src.detection.detector import SMOOTH, STEP_M, halve
 from src.images.sentinel2 import Photo
 
 MARGIN = 1.3                            # the picture is this much wider than the patch
 LEAST_M, MOST_M = 40_000, 120_000       # but within these limits
 LEAST_PHOTO_M = 12_000                  # photos show more detail
+LEAST_MAP_M = 100_000                   # daily maps show less
+MAP_COLOURS = ((25, 30, 90), (25, 130, 140), (240, 230, 90))     # for 1, 10 and 100 mg/m3 or g/m3
 LEAST_RANGE = 0.01                      # of reflectance, between black and white
 MOST_POINTS = 600                       # on each side
 DARKER_DB, BRIGHTER_DB = 8.0, 5.0       # black and white, compared with the sea in the picture
@@ -74,6 +76,24 @@ def draw_photo(photo: Photo, outline: Dict[str, Any], others: Sequence[Dict[str,
         colour[:] = np.where(known, np.clip((np.nan_to_num(values) - low) / max(high - low, LEAST_RANGE) * 235 + 10, 0, 255), shade)
     place = from_origin(left, top, step, step) @ Affine.translation(columns.start, rows.start) @ Affine.scale(by)
     return _twice(plain, [shape], [transform_geom("EPSG:4326", CRS, other) for other in others], place, step * by)
+
+
+def draw_values(values: np.ndarray, area: Bounds, shape: Dict[str, Any], others: Sequence[Dict[str, Any]]) -> bytes:
+    """The same for the values of a daily map, given as log10. Here all outlines are in metres."""
+    step = (area[2] - area[0]) / values.shape[1]
+    half = _half_side(bounds(shape), LEAST_MAP_M)
+    x, y = (bounds(shape)[0] + bounds(shape)[2]) / 2, (bounds(shape)[1] + bounds(shape)[3]) / 2
+    first_row, first_column, side = round((area[3] - y - half) / step), round((x - half - area[0]) / step), round(2 * half / step)
+    rows, columns = (np.arange(first, first + side) for first in (first_row, first_column))
+    known = np.ix_((rows >= 0) & (rows < values.shape[0]), (columns >= 0) & (columns < values.shape[1]))
+    piece = np.full((side, side), np.nan, np.float32)
+    piece[known] = values[np.ix_(rows[known[0].ravel()], columns[known[1].ravel()])]
+    larger = max(1, MOST_POINTS // side)
+    piece = piece.repeat(larger, axis=0).repeat(larger, axis=1)
+    plain = np.stack([np.where(np.isfinite(piece), np.interp(np.nan_to_num(piece), (0, 1, 2), shades), shade)
+                      for shades, shade in zip(zip(*MAP_COLOURS), NO_DATA)]).astype(np.uint8)
+    place = from_origin(area[0], area[3], step, step) @ Affine.translation(first_column, first_row) @ Affine.scale(1 / larger)
+    return _twice(plain, [shape], list(others), place, step / larger)
 
 
 def _half_side(box: Tuple[float, float, float, float], least: float) -> float:

@@ -84,6 +84,8 @@ def work(worker):
 @pytest.fixture
 def world(db, tmp_path, monkeypatch):
     monkeypatch.delenv("BUCKET", raising=False)
+    monkeypatch.setenv("PHOTOS", "off")     # they have their own tests, in test_worker_photos.py
+    monkeypatch.setenv("MAPS", "off")
     monkeypatch.setenv("IMAGE_DIR", str(tmp_path / "images"))
     return World(db)
 

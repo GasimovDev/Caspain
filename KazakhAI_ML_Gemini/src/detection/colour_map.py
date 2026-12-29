@@ -69,6 +69,8 @@ class Unusual:
 class MapResult:
     finds: List[Unusual]            # the largest first
     seen_share: float               # of the watched sea, 0 to 1
+    seen: np.ndarray                # where the map can be judged
+    unusual: Dict[str, np.ndarray]  # and where algae or muddy water are unusual there, also in small places
 
 
 @lru_cache(maxsize=1)
@@ -123,7 +125,8 @@ def find_unusual(found: DayMap, normal: Normal, sea: np.ndarray) -> MapResult:
     place = Affine.translation(found.bounds[0], found.bounds[3]) @ Affine.scale(found.step_m, -found.step_m)
     finds = [find for kind, where in (("algae", algae), ("muddy_water", mud))
              for find in _outline(kind, where, *above[kind][1:], believed, sea, place, found.step_m)]
-    return MapResult(sorted(finds, key=lambda find: -find.area_km2), float(seen.sum() / max(1, sea.sum())))
+    return MapResult(sorted(finds, key=lambda find: -find.area_km2), float(seen.sum() / max(1, sea.sum())),
+                     seen, {"algae": algae, "muddy_water": mud})
 
 
 def _finer(values: np.ndarray, by: int) -> np.ndarray:

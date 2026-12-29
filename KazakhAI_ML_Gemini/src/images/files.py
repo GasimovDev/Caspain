@@ -76,10 +76,10 @@ def checksum(path: Path) -> str:
     return _digests(path)[0]
 
 
-def image_key(path: Path, image_id: str, captured_at: datetime) -> str:
+def image_key(path: Path, image_id: str, captured_at: datetime, folder: str = "radar") -> str:
     """Where an image on our grid is kept. With the checksum in the name, a second try is never in the way
     of a first one that was saved but not noted in the database."""
-    return f"radar/{captured_at.astimezone(timezone.utc):%Y/%m}/{image_id}-{checksum(path)[:12]}.tif"
+    return f"{folder}/{captured_at.astimezone(timezone.utc):%Y/%m}/{image_id}-{checksum(path)[:12]}.tif"
 
 
 def _is_missing(exc: ClientError) -> bool:
