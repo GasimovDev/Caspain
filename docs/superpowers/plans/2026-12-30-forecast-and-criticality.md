@@ -2,15 +2,15 @@
 
 Dec 30, 2026
 
-After this step, every confirmed oil slick gets a forecast for the next three days: where the oil can be, which shore or dry seabed it can reach, and when. From that the backend calculates how critical the slick is, from 0 to 100, and shows each number behind it.
+After this step, every confirmed oil slick gets a forecast for the next 1, 2, 3 or 7 days: where the oil can be, which shore or dry seabed it can reach, and when. From that the backend calculates how critical the slick is, from 0 to 100, and shows each number behind it.
 
-It is step 5 of the approved [Caspian backend design](../specs/2026-12-28-caspian-backend-design.md). Nothing is built yet. Your yes to this plan starts it.
+It is step 5 of the approved [Caspian backend design](../specs/2026-12-28-caspian-backend-design.md). You approved it on 30 December 2026 and added a 7-day view. This text has both.
 
 ## What works today, and what will be new
 
 | | Today | After this step |
 | --- | --- | --- |
-| Forecast | None. The hackathon version showed 30 days with an invented wind and an invented current | 1, 2 or 3 days with the real wind forecast |
+| Forecast | None. The hackathon version showed 30 days with an invented wind and an invented current | 1, 2, 3 or 7 days with the real wind forecast |
 | Its answer | | An area, and the chance for each stretch of shore. Never one exact line |
 | Dry seabed | Not known to the backend | A map of it. The forecast names the parts that oil could reach |
 | Criticality | Empty | 0 to 100, with critical, high, moderate or low, and the five numbers behind it |
@@ -32,7 +32,7 @@ That is a good sign but not yet a proof, because I chose the strength of the unk
 
 ## How many days
 
-You said that on the website people could choose the days. They can here too: 1, 2 or 3. More days are possible to calculate, but they say less and less:
+You said that on the website people could choose the days. They can here too: 1, 2, 3 or 7. The further ahead, the less a forecast says:
 
 | Days ahead | How far off the oil can be because of unknown currents | Area where a slick of 2 to 17 km² can be |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ You said that on the website people could choose the days. They can here too: 1,
 | 7 | 130 km | A circle 260 km wide. The sea is about 320 km wide on average |
 | 14 and 30 | 260 km and more | The whole middle of the sea |
 
-I recommend 1 to 3 days. After that a new satellite image tells more than any calculation. If you want a longer view on the website, I can add 7 days with a clear warning. I advise against 14 and 30: the wind forecast ends after 16 days, and a government expert would see at once that such a forecast is empty.
+The first 3 days are the real forecast. After that a new satellite image tells more than any calculation. You asked for 7 days too, so there is a rough view of a week, and the API sends a warning with it that the website must show. The criticality uses only the first 3 days. There is no view of 14 or 30 days: the wind forecast ends after 16 days, and a government expert would see at once that such a forecast is empty.
 
 ## Shore and dry seabed
 
@@ -98,7 +98,7 @@ Tell me if you want any of them different.
 | --- | --- | --- |
 | Areas and chances, no exact line | One line would have been wrong by about 50 km in the August test | The website must draw areas, not only a path |
 | Only confirmed oil gets a forecast | You decided that a person confirms first | A find that nobody has judged has no forecast |
-| The forecast starts at the time of the image and is made again every 6 hours, for 72 hours | NOAA publishes a new wind forecast every 6 hours | Numbers can change during the day. The time of the calculation is always shown |
+| The forecast starts at the time of the image and is made again every 6 hours, until the image is 72 hours old | NOAA publishes a new wind forecast every 6 hours | Numbers can change during the day. The time of the calculation is always shown |
 | Our own engine is repaired. The free tool OpenDrift is used only to compare | OpenDrift has a licence (GPL) that would bind the whole product | More tests to write |
 | Places come from [OpenStreetMap data](https://docs.overturemaps.org/attribution). Places without a source are removed | The government will check this list first | Some of the 21 places disappear, for example the solar farm. The source must be named on the website: “© OpenStreetMap contributors” |
 | Under ice the forecast gives a warning | Oil under ice moves differently, and we cannot calculate it | In winter the north has forecasts with a warning |
@@ -109,8 +109,8 @@ No address is removed. The version becomes 3.6.0.
 
 | Address | Change |
 | --- | --- |
-| `GET /incidents/{id}/forecast` and `GET /forecast/trajectory/{id}` | Real answers. New: `?days=1`, `2` or `3`. For every 6 hours: the centre, the likely area (half of the runs) and the possible area (9 of 10 runs) as GeoJSON. Then the shore stretches with chance, first hour and `dry_seabed` |
-| `GET /timeline` | Filled with the same steps, up to day 3 |
+| `GET /incidents/{id}/forecast` and `GET /forecast/trajectory/{id}` | Real answers. New: `?days=1`, `2`, `3` (used without it) or `7`. For every 6 hours, and for every 24 hours after day 3: the centre, the likely area (half of the runs) and the possible area (9 of 10 runs) as GeoJSON. Then the shore stretches with chance, first hour and `dry_seabed`. With 7 days also a `warning` to show |
+| `GET /timeline` | Filled with the same steps, up to day 7 |
 | `GET /incidents`, `GET /incidents/{id}` | `priority_score`, `urgency_classification` and `coastline_distance_m` are filled. New: `priority_factors` with the five numbers |
 | `GET /incidents/{id}/risk`, `GET /oil-gas/risk` | The chance that oil reaches a port, platform or water intake, and when |
 | `GET /assets` | Corrected places, each with a new field `source` |
@@ -144,7 +144,7 @@ The results go into this document, also when they are weak.
 
 This part is for the builder. Each task starts with tests that fail, ends with the whole suite green, and is one or more commits on the branch `forecast`. Paths are inside `KazakhAI_ML_Gemini/` unless they start with `docs/`.
 
-**Goal:** a 72-hour drift forecast and a criticality for every confirmed oil incident, calculated by the worker and served by the API.
+**Goal:** a drift forecast of up to 7 days and a criticality of the first 72 hours for every confirmed oil incident, calculated by the worker and served by the API.
 
 **Architecture:** `src/forecasting/` gets four small modules: `wind.py` reads GFS, `coast.py` knows sea, land, dry seabed and places, `drift.py` moves particles and knows nothing of the database, `criticality.py` turns numbers into a score. `run.py` joins them for one incident. The worker calls it, the API only reads.
 
@@ -162,7 +162,7 @@ This part is for the builder. Each task starts with tests that fail, ends with t
 1. A person changes an answer while the forecast is being calculated. Expected: the old result is thrown away and never shown for the new pieces. Task 6.
 2. NOAA is away, or only half of the hours are there. Expected: the last good forecast stays, with its time, and `/health` says what is missing. Tasks 1 and 6.
 3. A slick that touches the shore, or lies in a harbour that the map counts as land. Expected: it starts from the nearest sea within 3 km, and hours until the coast are 0. Task 3.
-4. Oil that leaves the map at its edge, for example towards Iran. Expected: it counts as “left the map” and never as stranded. Task 3.
+4. A person asks for 7 days. Expected: the warning is always there, and the criticality is the same as with 3 days. Task 7.
 5. An algae or mud incident, a withdrawn one, or one older than 72 hours. Expected: algae, mud and withdrawn incidents have a clear 404 and no score. An older one gets one forecast that is never renewed. Tasks 6 and 7.
 
 ### Task 1: the wind of the coming days
@@ -170,24 +170,24 @@ This part is for the builder. Each task starts with tests that fail, ends with t
 Files: `src/forecasting/wind.py`, `src/detection/conditions.py`, `tests/test_wind.py`.
 
 - `wind_for(start, hours, known_at) -> Wind`, with `Wind.at(when, x, y) -> (east, north)` in m/s for arrays in EPSG:32639, and `Wind.source`, `Wind.newest_run`, `Wind.ice_at(when, x, y)`.
-- One field every 3 hours for the box 45 to 56 E and 35 to 48 N. For each hour it takes the newest run that was published at `known_at`. Between hours and squares it interpolates.
+- One field every 3 hours, over 7 days, for the box 45 to 56 E and 35 to 48 N. The future comes from the newest run that was complete at `known_at`, the past from the run closest to each hour. Between hours and squares it interpolates.
 - The download code of `conditions.py` is shared, not copied.
-- Tests: a wind of 10 m/s to the east stays 10 m/s to the east in every place. A missing run falls back to the one before. If an hour is missing in 3 runs, `WeatherNotReady` is raised.
+- Tests: a wind of 10 m/s to the east stays 10 m/s to the east in every place. A run that is not complete falls back to the one before. After 4 runs, `WeatherNotReady` is raised.
 
 ### Task 2: sea, land and dry seabed
 
 Files: `tools/build_coast.py`, `src/forecasting/coast.tif`, `src/forecasting/coast.py`, `tests/test_coast.py`.
 
-- `coast.tif`: the whole Caspian in squares of 500 m, EPSG:32639. 0 is land, 1 is sea, 2 is dry seabed. Outside of the map is 255.
-- Sea is what is water on photos of July to September 2026 and belongs to the one body of water that contains 51.05 E 42.50 N. Dry seabed is land that was water in at least 10% of the time since 1984, or sea in ESA WorldCover 2021, and lies within 60 km of today's sea.
+- `coast.tif`: the whole Caspian in squares of 500 m, EPSG:32639. 0 is land, 1 is sea, 2 is dry seabed. The map holds the whole sea, so oil can never leave it.
+- Sea is what is water on photos of at least two of the five months June to October 2026 (one month is enough where water was seen 95% of the time before 2022, because the sun glares on the open sea in some months) and belongs to the one body of water that contains 51.05 E 42.50 N. Dry seabed is land that was water in at least 10% of the time between 1984 and 2021, is connected to today's sea, and lies within 60 km of it.
 - `kind_at(x, y) -> ndarray`, `km_to_land(x, y) -> ndarray`, `nearest_sea(x, y, within_m) -> (x, y) | None`.
-- Tests: Aktau is land, 51.05 E 42.50 N is sea, 52.01 E 46.75 N is dry seabed, Kara-Bogaz-Gol is not sea.
+- Tests: Aktau is land, 51.05 E 42.50 N is sea, 53.145 E 46.288 N is dry seabed, Kara-Bogaz-Gol is not sea.
 
 ### Task 3: the drift
 
 Files: `src/forecasting/drift.py`, `tests/test_drift.py`. Deleted: `src/forecasting/simulate_drift.py`, `src/forecasting/caspian_mask.py`.
 
-- `drift(outlines, start, wind, coast, settings, seed) -> Drift`. `Drift` has for every 6 hours the places of all particles, and for each particle the hour and square where it stranded or left the map.
+- `drift(outlines, start, wind, coast, settings, seed) -> Drift`. `Drift` has the places of all particles for every 6 hours until 72 and every 24 hours until 168, and for each particle the hour and square where it stranded.
 - A particle starts at a random point inside the outlines. All particles of one run share the share of the wind, the turn and the current.
 - Each step is checked in pieces of at most 500 m, so nothing jumps over a spit of land.
 - `possible_area(drift, hour, share) -> GeoJSON`: for each starting point the ellipse that holds `share` of its ends, joined together, without land.
@@ -198,7 +198,7 @@ Files: `src/forecasting/drift.py`, `tests/test_drift.py`. Deleted: `src/forecast
 Files: `tools/build_places.py`, `src/forecasting/places.geojson`, `src/infrastructure/assets.py`, `src/forecasting/reach.py`, `tests/test_reach.py`, `tests/test_assets.py`.
 
 - `places.geojson`: protected areas as outlines, and ports, terminals, platforms, power plants and water intakes as points, each with `id`, `name`, `kind`, `country` and `source`. The IDs of the 21 old places stay where the place stays.
-- `reach(drift, coast, places, settings) -> Reach`: for each shore square of 5 km and each place the chance after 24, 48 and 72 hours, and `first_hour`, the first hour when at least 10% of the runs brought at least 2% of the oil there. A point is reached within 3 km.
+- `reach(drift, coast, places, settings) -> Reach`: for each shore square of 5 km and each place the chance after 24, 48, 72 and 168 hours, and `first_hour`, the first hour when at least 10% of the runs brought at least 2% of the oil there. A point is reached within 3 km.
 - Shore stretches with a chance under 5% are left out.
 - Tests: with onshore wind the nearest stretch has the highest chance. A slick inside a protected area reaches it at hour 0. Every place has a source.
 
@@ -224,9 +224,9 @@ Files: `src/forecasting/run.py`, `src/worker.py`, `src/review.py`, `src/storage/
 
 Files: `api/app.py`, `tests/test_forecast_api.py`, `tests/test_risk.py`, `tests/test_routes.py`.
 
-- The answers in the table “What changes in the API”. `spread_area_km2` is the size of the possible area, and `dispersion_radius_km` the distance from the centre that holds 9 of 10 particles. `active_fraction` and `beached_fraction` are filled, `in_protected_ecosystem_zone` too. `remaining_mass_tons`, `forecast_spread_rate_km2_day`, poison, people and dollars stay `null`. `days` outside of 1 to 3 gives 422 with the reason. An unknown ID gives 404. An algae or mud incident gives 404 with “There is no forecast for this type of pollution.”
+- The answers in the table “What changes in the API”. `spread_area_km2` is the size of the possible area, and `dispersion_radius_km` the distance from the centre that holds 9 of 10 particles. `active_fraction` and `beached_fraction` are filled, `in_protected_ecosystem_zone` too. `remaining_mass_tons`, `forecast_spread_rate_km2_day`, poison, people and dollars stay `null`. Any other `days` than 1, 2, 3 or 7 gives 422 with the reason. An unknown ID gives 404. An algae or mud incident gives 404 with “There is no forecast for this type of pollution.”
 - `risk_score` is the chance in percent after 72 hours. `threat_level` is `CRITICAL` from 50, `HIGH` from 25, `MODERATE` from 10, else `LOW`. `arrival_days` is `first_hour / 24`, or `null` when fewer than 10% of the runs arrive.
-- Tests: every field of the old contract is still there. The answer for 3 days stays under 1 MB.
+- Tests: every field of the old contract is still there. The answer for 7 days stays under 1 MB.
 
 ### Task 8: the proof
 
