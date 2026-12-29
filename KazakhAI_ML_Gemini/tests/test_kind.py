@@ -24,7 +24,8 @@ def test_radar_alone_is_a_weak_sign_of_oil():
     ("radar", photo(oil=0.7, water=0.3), ("oil", "high")),
     ("photo", photo(oil=0.7, water=0.3), ("oil", "medium")),
     ("radar", photo(algae=0.6), ("algae", "medium")),
-    ("radar", photo(muddy_water=0.9), ("muddy_water", "medium")),
+    ("radar", photo(muddy_water=0.9), ("oil", "low")),                      # mud does not make the sea smooth
+    ("map", photo(muddy_water=0.9), ("muddy_water", "medium")),
     ("radar", photo(oil=0.4, algae=0.3, water=0.3), ("oil", "low")),        # nothing covers most of it
     ("radar", photo(seen=0.2, algae=0.9), ("oil", "low")),                  # mostly under clouds
     ("photo", photo(water=1.0), ("unknown", None))])
@@ -35,7 +36,7 @@ def test_a_photo_names_the_type(source, seen, expected):
 
 @pytest.mark.parametrize("source, shares, expected", [
     ("map", {"algae": 0.9}, ("algae", "medium")), ("map", {"muddy_water": 1.0}, ("muddy_water", "medium")),
-    ("radar", {"algae": 0.9}, ("algae", "medium")), ("radar", {"muddy_water": 0.9}, ("muddy_water", "low")),
+    ("radar", {"algae": 0.9}, ("algae", "medium")), ("radar", {"muddy_water": 0.9}, ("oil", "low")),
     ("radar", {}, ("oil", "low"))])
 def test_a_map_names_the_type(source, shares, expected):
     kind = likely_type(source, None, sea_map(**shares))
@@ -47,6 +48,23 @@ def test_two_that_agree_make_it_sure():
     assert (kind.type, kind.confidence) == ("algae", "high")
     assert kind.reasons == ["The colour photo of 13 July, 07:26 UTC shows algae on 80% of this place.",
                             "Chlorophyll here is 6.2 times higher than normal for July (31 mg/m3).", "The water is 26 °C."]
+
+
+def test_mud_never_hides_a_slick():
+    """Expected: beside the fields in the north, where the water is always brown, a dark place on radar stays "oil"."""
+    brown = photo(muddy_water=0.95)
+    for colour_map in (None, sea_map(), sea_map(muddy_water=1.0, mud=(30.0, 4.0))):
+        kind = likely_type("radar", brown, colour_map)
+        assert (kind.type, kind.confidence) == ("oil", "low")
+        assert "Mud does not make the sea smooth, so it does not explain the dark place." in kind.reasons
+    kind = likely_type("radar", photo(oil=0.8), sea_map(muddy_water=1.0))
+    assert (kind.type, kind.confidence) == ("oil", "high")
+
+
+def test_clean_water_on_the_photo_makes_algae_less_sure():
+    kind = likely_type("map", photo(water=0.95), sea_map(algae=0.9, chlorophyll=(9.0, 3.0)))
+    assert (kind.type, kind.confidence) == ("algae", "low")
+    assert "The colour photo of 13 July, 07:26 UTC shows clean water here." in kind.reasons
 
 
 @pytest.mark.parametrize("source", ["radar", "photo", "map"])

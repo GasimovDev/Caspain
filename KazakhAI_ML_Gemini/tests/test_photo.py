@@ -14,6 +14,7 @@ from scipy import ndimage
 
 from src.area.area import sea_mask
 from src.detection import photo as looking
+from src.detection.kind import likely_type
 from src.detection.network import Network
 from src.detection.photo import check_photo, look_through, view
 from src.images.sentinel2 import BANDS, Details, Photo, scene_from, watched_tiles
@@ -79,7 +80,7 @@ def test_a_find_has_a_place_a_size_and_a_type(look, name, kind):
     assert (find.likely_type, find.type_confidence, find.score) == (kind, "medium", 90)
     assert find.area_km2 == pytest.approx(2, abs=0.05) and find.length_km == pytest.approx(5 ** 0.5, abs=0.1)
     assert find.contrast_db is None and find.wind_ms is None
-    assert find.type_reasons == [f"The colour photo of 13 July, 07:26 UTC shows {kind} on 90% of this place."]
+    assert find.type_reasons == [f"The colour photo of 13 July, 07:26 UTC shows {kind} on 100% of this place."]
     shape = rasterio.features.bounds(transform_geom("EPSG:4326", "EPSG:32639", find.outline))
     assert shape == pytest.approx((LEFT + 6000, TOP - 6000, LEFT + 7000, TOP - 4000), abs=5)
     (x,), (y,) = rasterio.warp.transform("EPSG:4326", "EPSG:32639", [find.centre_lon], [find.centre_lat])
@@ -103,6 +104,18 @@ def test_a_chance_under_the_limit_is_no_find(look):
     careful = replace(NETWORK, notes={"oil_from": "0.95", "algae_from": "0.5"})
     assert look(photo(oil=PLACE), careful).patches == []
     assert look(photo(oil=PLACE), replace(NETWORK, notes={})).patches == []
+
+
+@pytest.mark.parametrize("notes", [{"oil_from": "0.95", "algae_from": "0.5"}, {"algae_from": "0.5"}])
+def test_oil_under_the_limit_is_no_evidence_either(look, notes):
+    """Expected: a photo that is not sure enough to make a find does not make a find of radar surer."""
+    look(photo(oil=PLACE, algae=(slice(500, 600), slice(300, 350))), replace(NETWORK, notes=notes))
+    with rasterio.open(look.file) as file:
+        inside = np.ones((50, 25), bool)
+        seen = view(file, SCENE.captured_at, inside, Window(150, 100, 25, 50))
+        assert seen.seen_share == 1 and not any(seen.shares.values())
+        assert likely_type("radar", seen).confidence == "low"
+        assert view(file, SCENE.captured_at, inside, Window(150, 250, 25, 50)).shares["algae"] == 1
 
 
 def test_small_places_and_single_pixels_are_no_find(look):
@@ -147,6 +160,16 @@ def test_the_picture_shows_the_place_twice(look):
     red = np.all(right == np.array((255, 40, 40))[:, None, None], axis=0)
     assert height >= 500 and red.any() and not np.all(left == np.array((255, 40, 40))[:, None, None], axis=0).any()
     assert not red[height // 2, right.shape[2] // 2]                  # the place itself stays visible
+
+
+def test_the_picture_of_a_find_at_the_side_keeps_its_size(look):
+    """Expected: the yellow bar stays 10 km long, 500 pixels of 20 m."""
+    find, = look(photo(oil=(slice(600, 750), slice(0, 50)))).patches
+    with MemoryFile(find.picture) as memory, memory.open() as image:
+        colours = image.read()
+    half = colours[:, :, :(colours.shape[2] - 6) // 2]
+    assert half.shape[1:] == (600, 600)
+    assert np.all(half == np.array((255, 220, 0))[:, None, None], axis=0).any(axis=0).sum() == 500
 
 
 def test_the_small_map_shows_what_was_seen_where(look):

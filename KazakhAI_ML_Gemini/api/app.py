@@ -96,12 +96,17 @@ def _utc(moment: Optional[datetime]) -> Optional[datetime]:
     return moment.replace(tzinfo=timezone.utc) if moment and moment.tzinfo is None else moment
 
 
+def _detector_tested(row: Dict[str, Any]) -> bool:
+    """Only radar images come from satellites that we do not know."""
+    return row["source"] != "radar" or was_tested_on(row["platform"])
+
+
 def _image_answer(row: Dict[str, Any]) -> Dict[str, Any]:
     """What the API tells about one radar image."""
     return {
         "image_id": row["image_id"],
         "platform": row["platform"],
-        "detector_tested": was_tested_on(row["platform"]),
+        "detector_tested": _detector_tested(row),
         "captured_at": row["captured_at"],
         "published_at": row["published_at"],
         "stored_at": row["stored_at"],
@@ -109,7 +114,7 @@ def _image_answer(row: Dict[str, Any]) -> Dict[str, Any]:
         "reason": row["last_error"],
         "sea_area_km2": row["sea_area_km2"],
         "valid_share": row["valid_share"],
-        "checked_for_oil": row["check_state"] == "done",
+        "checked_for_oil": row["check_state"] == "done" and row["source"] != "map",
         "check": _check_answer(row),
     }
 
@@ -129,7 +134,7 @@ def _check_answer(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 def _find_answer(row: Dict[str, Any]) -> Dict[str, Any]:
     """What the API tells about one find."""
-    return {**row, "detector_tested": row["source"] != "radar" or was_tested_on(row["platform"])}
+    return {**row, "detector_tested": _detector_tested(row)}
 
 
 def _image_with_slicks(row: Dict[str, Any]) -> Dict[str, Any]:

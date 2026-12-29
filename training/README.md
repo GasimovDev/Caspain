@@ -9,7 +9,10 @@ The results are in [the plan of the AI](../docs/superpowers/plans/2026-12-29-pol
 ## Rules
 
 - **Learn, tune, exam.** Every image belongs to one of three lists. The network learns from `learn`, settings are chosen on
-  `tune`, and `exam` is looked at once, at the end. Images of the same place are always in the same list.
+  `tune`, and `exam` is looked at once, at the end. Radar images less than 20 km from each other are always in the same list.
+- **One exception: Oil Rocks.** It is the only place in the Caspian where we found films on photos, so its windows are in both
+  lists, from different days. How well the network finds oil in photos was therefore tested on days it never saw, but not on
+  another place of the Caspian. The public exam has other places.
 - **A network is only used if it wins.** The one for radar has to beat the fixed rules of the detector on the exam list.
 - **Images of the Caspian count most.** Public images come from other seas. So 100 windows of the Caspian were chosen and
   outlined by hand for this project. One person of the team has checked the six windows with oil and found them right. The
@@ -59,7 +62,7 @@ python radar/train.py $D/radar $D/masks $D/radar.pt 20 4 1 $D/ordinary-radar $D/
 python maps/history.py $D/maps                        # about 80 units of Copernicus, needs its login
 python maps/normal.py $D/maps
 
-python export.py photo $D/photo.pt photo.onnx photo-net-2 oil_from=0.7 algae_from=0.7
+python export.py photo $D/photo.pt photo.onnx photo-net-1 oil_from=0.7 algae_from=0.9
 ```
 
 Give a new network a new name, and put its checksum into `CHECKSUMS` in

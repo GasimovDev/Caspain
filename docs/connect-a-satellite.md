@@ -231,8 +231,8 @@ the angle of another radar are different, so expect other mistakes, and let peop
 After about 20 answered finds, `/api/v1/satellites` shows how many of them people called oil. If most are wrong, the
 rules need to be tuned for your satellite.
 
-When two satellites see the same slick on the same day, that gives two finds. They are never joined into one incident,
-so that no area counts twice.
+When two satellites see the same slick on the same day, that gives two finds. If people call both oil and they touch, they
+become one incident. Its size is that of the satellite that saw more, so no area counts twice.
 
 ## If your satellite is a camera
 

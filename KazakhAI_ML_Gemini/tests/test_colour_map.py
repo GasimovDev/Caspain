@@ -161,7 +161,7 @@ def test_a_place_without_a_normal_is_not_judged():
     found = day_map(chlorophyll=[(*BLOOM, 1.5)])
     unknown = Normal(*(np.full((40, 40), np.nan, "float32") for _ in range(4)))
     result = find_unusual(found, unknown, np.ones((SIDE, SIDE), bool))
-    assert result.finds == [] and result.seen_share == 0
+    assert result.finds == [] and result.seen_share == 0 and result.no_normal == 1
 
 
 def test_every_month_has_a_normal_and_the_north_is_muddier_than_the_middle():
@@ -172,4 +172,4 @@ def test_every_month_has_a_normal_and_the_north_is_muddier_than_the_middle():
     july = colour_map.normal_of(7)
     rows = july.mud.shape[0]
     assert np.nanmedian(july.mud[:rows // 5]) > np.nanmedian(july.mud[rows // 2:rows * 4 // 5]) + 0.5
-    assert 100_000 < sea.sum() * 0.25 < 115_000
+    assert 100_000 < sea.sum() * 0.25 < 115_000 and 0.02 < colour_map.near_shore() < 0.1

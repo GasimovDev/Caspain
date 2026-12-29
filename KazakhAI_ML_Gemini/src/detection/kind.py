@@ -21,6 +21,7 @@ MOST = 0.5              # of what was seen there, to give the type
 CLEAN = 0.8
 
 RADAR_ONLY = "Radar shows a dark, smooth place. Oil does that, but calm water and algae can too."
+MUD_IS_ROUGH = "Mud does not make the sea smooth, so it does not explain the dark place."
 
 
 @dataclass(frozen=True)
@@ -60,7 +61,8 @@ def likely_type(source: str, photo: Optional[PhotoView] = None, colour_map: Opti
     by_map = _main(colour_map)
     if by_photo:
         reasons.append(f"The colour photo of {_when(photo)} shows {NAMES[by_photo]} on {photo.shares[by_photo]:.0%} of this place.")
-    elif photo and photo.seen_share >= ENOUGH_SEEN and photo.shares.get("water", 0) >= CLEAN:
+    clean = photo is not None and photo.seen_share >= ENOUGH_SEEN and photo.shares.get("water", 0) >= CLEAN
+    if clean and not by_photo:
         reasons.append(f"The colour photo of {_when(photo)} shows clean water here.")
     if colour_map and colour_map.seen_share >= ENOUGH_SEEN:
         reasons += _measured(colour_map, by_map)
@@ -68,6 +70,10 @@ def likely_type(source: str, photo: Optional[PhotoView] = None, colour_map: Opti
     if (by_photo, by_map) == (MUD, ALGAE):
         reasons.append("Algae grow in muddy water too, so the photo and the map can both be right.")
         return Kind(ALGAE, "medium", reasons)
+    if source == "radar" and MUD in (by_photo, by_map):
+        # The north and the river mouths are always muddy. That must not hide a slick there.
+        reasons.append(MUD_IS_ROUGH)
+        return Kind(OIL, "high" if by_photo == OIL else "low", reasons)
     if by_photo and by_map and by_photo != by_map:
         reasons.append("The photo and the map do not agree, so the type is not clear.")
         return Kind(UNKNOWN, None, reasons)
@@ -75,8 +81,7 @@ def likely_type(source: str, photo: Optional[PhotoView] = None, colour_map: Opti
         both = by_map == by_photo or (source == "radar" and by_photo == OIL)
         return Kind(by_photo, "high" if both else "medium", reasons)
     if by_map:
-        # A plume of mud does not make the sea smooth, so it does not explain a dark place on radar.
-        return Kind(by_map, "low" if source == "radar" and by_map == MUD else "medium", reasons)
+        return Kind(by_map, "low" if clean else "medium", reasons)
     if source == "radar":
         return Kind(OIL, "low", reasons)
     return Kind(UNKNOWN, None, reasons)

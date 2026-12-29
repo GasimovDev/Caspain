@@ -321,7 +321,7 @@ for now.
   "coordinates_lat": 40.38,           // WGS84, the centre of the largest piece
   "coordinates_lon": 50.05,
   "pollution_type": "oil_hydrocarbon", // oil_hydrocarbon | algal_bloom | river_sediment
-  "size_km2": 18.5,                   // all pieces together. If several satellites saw it, those of the one that saw most
+  "size_km2": 18.5,                   // all pieces together. If it was seen several times, those of the pass that saw most
 
   // not measured yet
   "toxicity_score": 1.0,             // 0..1
@@ -339,7 +339,7 @@ for now.
 
 | `status` | Meaning |
 | :--- | :--- |
-| `active` | The radar image is at most 72 hours old |
+| `active` | The image is at most 72 hours old. For algae and muddy water at most 7 days, because people are asked about the same bloom once a week |
 | `past` | The image is older. This does not mean that the oil is gone: only a new image can tell |
 | `withdrawn` | The reviewers took it back. Nothing about it counts any more, and it keeps the values it had last |
 
@@ -596,7 +596,9 @@ does not mean that the sea is clean.
 
 #### `GET /api/v1/images/{image_id}`
 **Purpose:** one image and the finds in it, or `404`. It also answers for a photo (`S2...`) or a daily map (`S3-<day>`)
-that a find comes from. For those, `check.left_out` has the share under `clouds` or `clouds_or_shore`, and the wind is `null`.
+that a find comes from. For those, `check.left_out` has the shares under `clouds` and near the
+`shore`, for a map also `no_normal` (nobody knows yet what is normal there in that month), and the wind is `null`. A map
+has `checked_for_oil` `false`, because it cannot show oil.
 ```jsonc
 {
   "status": "success",
@@ -635,8 +637,10 @@ the same place within 24 hours:
 | :--- | :--- |
 | `source` | What found it: `radar` (a dark, smooth place), `photo` (a trained network saw oil or algae) or `map` (far more chlorophyll or mud than is normal there in that month) |
 | `likely_type` | `oil`, `algae`, `muddy_water`, or `unknown` when the sources do not agree. Algae that grow in muddy water are `algae` |
-| `type_confidence` | `high`: two sources agree. `medium`: one source shows the type itself. `low`: only radar, which cannot tell oil from calm water. `null` if the type is `unknown` |
+| `type_confidence` | `high`: a photo shows the type, and radar or the map agrees. `medium`: a photo or the map shows it. `low`: only radar speaks for oil, which cannot tell it from calm water, or the map shows algae where a photo shows clean water. `null` if the type is `unknown` |
 | `type_reasons` | One to four English sentences, ready to show. With algae they also give the temperature of the water |
+
+A dark place on radar stays `oil` when the water there is muddy, because mud does not make the sea smooth.
 
 The type can change during a day, because the photo and the map come hours after the radar image. It stays as it is once
 a person has answered. Satellites cannot tell industrial waste water from other coloured water, so there is no such type.
@@ -713,7 +717,8 @@ the right. In a map, dark blue is little and yellow is much chlorophyll or mud. 
 ```
 - `oil`, `algae` and `muddy_water` make an incident of that type, or add the find to the one in `incident_id`. If the find
   was in an incident of this type before, it goes back to that one. If another satellite saw the same place within 24 hours
-  and that is an incident of this type, it joins it. To take it out into one of its own, name
+  and that is an incident of this type, it joins it. If the find touches several such incidents, they become one, and the
+  others are `withdrawn`. What the same satellite sees again on a later pass is a new incident. To take it out into one of its own, name
   `SLICK-<day of the image>-<patch_id>`, such as `SLICK-20250816-17`, with `ALGAE` or `MUD` for the other types.
 - `not_oil` means that it is none of the three. `not_oil` and `unsure` take the find out of its incident. An incident without any piece becomes `withdrawn`.
 
@@ -762,7 +767,7 @@ row of its own. A satellite that is set up but has sent nothing yet is listed wi
 }
 ```
 Two satellites can see the same slick on the same day. Those are two finds. If people call both oil, they become one
-incident as long as they touch and lie within 24 hours, and two otherwise.
+incident as long as they touch and lie within 24 hours, and two otherwise. The areas are never added up.
 
 ---
 

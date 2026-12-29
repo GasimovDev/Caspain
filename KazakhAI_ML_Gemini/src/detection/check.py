@@ -7,6 +7,7 @@ An image without a dark patch is only "nothing found" if enough of its sea could
 from __future__ import annotations
 
 import hashlib
+import logging
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -25,6 +26,8 @@ from src.detection.kind import UNKNOWN, likely_type
 from src.detection.network import Network, load, run
 from src.detection.picture import draw
 from src.images import files
+
+logger = logging.getLogger("Check")
 
 LEAST_CHECKABLE = 0.5       # of the watched sea in the image's outline, to say that nothing was found
 MOST_OF_BOTH = 0.95         # of the sea must be in both bands of an image for the network
@@ -109,7 +112,11 @@ def _look(file: rasterio.DatasetReader, network: Network) -> Optional[np.ndarray
         db[band - 1] = 10 * np.log10(np.maximum(power, 1e-6))
         db[band - 1][~known] = np.median(db[band - 1][known]) if known.any() else -22
         seen &= known
-    return np.nan_to_num(run(network, db, seen)[0], copy=False)
+    try:
+        return np.nan_to_num(run(network, db, seen)[0], copy=False)
+    except Exception:       # the rules can look through every image that the network can
+        logger.exception("The network for radar images failed, so the rules look for slicks.")
+        return None
 
 
 @contextmanager

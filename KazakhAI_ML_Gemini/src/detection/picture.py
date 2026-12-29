@@ -63,8 +63,7 @@ def draw_photo(photo: Photo, outline: Dict[str, Any], others: Sequence[Dict[str,
     step, (left, _, _, top) = photo.step_m, photo.bounds
     height, width = photo.clear.shape
     x, y = (bounds(shape)[0] + bounds(shape)[2]) / 2, (bounds(shape)[1] + bounds(shape)[3]) / 2
-    rows = slice(max(0, int((top - y - half) / step)), min(height, int((top - y + half) / step)))
-    columns = slice(max(0, int((x - half - left) / step)), min(width, int((x + half - left) / step)))
+    rows, columns = _inside((top - y - half) / step, 2 * half / step, height), _inside((x - half - left) / step, 2 * half / step, width)
     by = int(np.ceil(max(rows.stop - rows.start, columns.stop - columns.start) / MOST_POINTS))
     rows, columns = slice(rows.start, rows.stop, by), slice(columns.start, columns.stop, by)
     light, clear = photo.bands(rows, columns)[[3, 2, 1]], photo.clear[rows, columns]
@@ -76,6 +75,13 @@ def draw_photo(photo: Photo, outline: Dict[str, Any], others: Sequence[Dict[str,
         colour[:] = np.where(known, np.clip((np.nan_to_num(values) - low) / max(high - low, LEAST_RANGE) * 235 + 10, 0, 255), shade)
     place = from_origin(left, top, step, step) @ Affine.translation(columns.start, rows.start) @ Affine.scale(by)
     return _twice(plain, [shape], [transform_geom("EPSG:4326", CRS, other) for other in others], place, step * by)
+
+
+def _inside(first: float, count: float, whole: int) -> slice:
+    """So many pixels of a photo. At its side they are moved inwards, so that the picture keeps its size."""
+    count = min(round(count), whole)
+    start = min(max(0, int(first)), whole - count)
+    return slice(start, start + count)
 
 
 def draw_values(values: np.ndarray, area: Bounds, shape: Dict[str, Any], others: Sequence[Dict[str, Any]]) -> bytes:

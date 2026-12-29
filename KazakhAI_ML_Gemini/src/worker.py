@@ -31,7 +31,7 @@ from src.detection.check import CheckError, check_image
 from src.detection.conditions import ConditionsError, WeatherNotReady
 from src.detection.day_map import DayRead, check_day
 from src.detection.evidence import name_finds
-from src.detection.network import load
+from src.detection.network import CHECKSUMS, load
 from src.detection.photo import check_photo
 from src.images import files
 from src.images.catalogue import CatalogueError, CatalogueImage, Found, find_images, search_window
@@ -94,8 +94,11 @@ class Worker:
         self._wrong_settings = [text for text in (*wrong, wrong_photos, wrong_maps) if text]
         networks = {name: load(name) for name in ("radar", "photo")}
         self.networks = {name: network.name for name, network in networks.items() if network}
-        if photos and not networks["photo"]:
+        # Only a network that belongs to this version is missed.
+        if photos and "photo" in CHECKSUMS and not networks["photo"]:
             self._wrong_settings.append("The network for photos cannot be used, so photos are switched off.")
+        if "radar" in CHECKSUMS and not networks["radar"]:
+            self._wrong_settings.append("The network for radar images cannot be used, so the fixed rules look for slicks.")
         # What reads a photo or a map, and looks through it at once. The maps come from Copernicus, the photos do not.
         self.readers: Dict[str, Callable[[Dict[str, Any], Path, Path], DayRead]] = {}
         if maps and has_login():
@@ -200,7 +203,9 @@ class Worker:
             self._db.add_images(list_days(start, end, self._clock()), "map")
         if "photo" in self.readers:
             try:
-                new = self._db.add_images(self.list_photos(start, end), "photo")
+                known = {_same_photo(name) for name in self._db.photos_between(start, end)}
+                photos = [photo for photo in self.list_photos(start, end) if _same_photo(photo.image_id) not in known]
+                new = self._db.add_images(photos, "photo")
                 logger.info(f"Photo archive searched: {new} new.")
             except PhotoError as exc:
                 self._report(str(exc))
@@ -348,6 +353,12 @@ class Worker:
     def _pause(self, problem: str) -> None:
         self._report(problem)
         self._paused_until = self._clock() + PAUSE
+
+
+def _same_photo(image_id: str) -> Tuple[str, str, str]:
+    """Satellite, time and tile. A photo that was processed again keeps them, and gets another ID."""
+    parts = image_id.split("_")
+    return parts[0], parts[2], parts[5]
 
 
 def what_is_missing(counts: Dict[str, int], problem: Optional[str],

@@ -221,6 +221,15 @@ def test_other_images_are_left_to_the_rules(stored, monkeypatch, change, options
     found = check_image({**stored.save(**options), **change})
     assert found.detector == "dark-patch-3" and len(found.patches) == 1 and not marks.images
 
+def test_a_network_that_fails_leaves_the_image_to_the_rules(stored, monkeypatch):
+    Marks(monkeypatch)
+    def broken(*given):
+        raise RuntimeError("out of memory")
+    monkeypatch.setattr(check_module, "run", broken)
+    stored.db[10 * KM:30 * KM, 20 * KM:21 * KM] -= 5
+    found = check_image(stored.save(vh_db=-27))
+    assert found.detector == "dark-patch-3" and len(found.patches) == 1
+
 def test_without_a_usable_network_the_rules_look(stored, monkeypatch):
     monkeypatch.setattr(check_module, "load", {}.get)
     assert check_image(stored.save(vh_db=-27)).detector == "dark-patch-3"

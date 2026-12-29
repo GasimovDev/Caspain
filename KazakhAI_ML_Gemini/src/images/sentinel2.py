@@ -361,6 +361,8 @@ def read_photo(scene: Scene, details: Details, bounds: Bounds, folder: Optional[
             high = read(images[HIGH_CLOUDS], (1,), Resampling.nearest)[0]
             if (high > 0).any():
                 cloud |= high > np.percentile(high[high > 0], 5) + HIGH_CLOUD * 10000
+        if scene.offset:        # in older photos 0 is also the darkest water, so the edge of the track is not known
+            cloud |= ~clear
         clear &= ~_close_to(cloud, CLOUD_MARGIN_M / step_m)
     except rasterio.errors.RasterioError as exc:
         raise PhotoError(f"{scene.photo_id} cannot be read ({type(exc).__name__}).") from exc

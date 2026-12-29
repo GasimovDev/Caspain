@@ -20,7 +20,7 @@ from rasterio.windows import Window
 from src.area.area import CRS
 from src.area.outlines import inside
 from src.detection.check import LEAST_CHECKABLE, CheckResult, PossibleSlick
-from src.detection.colour_map import DETECTOR, LEAST_TIMES, MapResult, find_unusual, normal_of, watched_sea
+from src.detection.colour_map import DETECTOR, LEAST_TIMES, MapResult, find_unusual, near_shore, normal_of, watched_sea
 from src.detection.kind import ALGAE, MUD, MapView, likely_type
 from src.detection.picture import draw_values
 from src.images.ocean_colour import KELVIN, DayMap, MapError, fetch_colour, fetch_heat
@@ -58,12 +58,14 @@ def check_day(day: date, target: Path) -> DayRead:
             units += exc.units_spent
             logger.warning(f"The map of {day} has no temperature: {exc}")
     _save(colour, warmth, result, target)
-    share = round(result.seen_share, 3)
+    away = 1 - near_shore()
+    share, no_normal = round(result.seen_share * away, 3), round(result.no_normal * away, 3)
+    left_out = {"shore": round(1 - away, 3), "no_normal": no_normal, "clouds": round(away - share - no_normal, 3)}
     with rasterio.open(target) as file:
         finds = _on_the_map(file, colour, result)
     return DayRead(CheckResult(
         result="possible_slicks" if finds else "nothing_found" if share >= LEAST_CHECKABLE else "not_reliable",
-        checkable_share=share, left_out={"clouds_or_shore": round(1 - share, 3)}, wind_low_ms=None, wind_high_ms=None,
+        checkable_share=share, left_out=left_out, wind_low_ms=None, wind_high_ms=None,
         weather_source=None, detector=DETECTOR, patches=finds), colour.captured_at, units)
 
 

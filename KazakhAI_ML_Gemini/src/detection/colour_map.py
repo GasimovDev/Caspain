@@ -71,23 +71,34 @@ class Unusual:
 @dataclass(frozen=True)
 class MapResult:
     finds: List[Unusual]            # the largest first
-    seen_share: float               # of the watched sea, 0 to 1
+    seen_share: float               # of the sea away from the shore, 0 to 1
+    no_normal: float                # and how much of it could not be judged because nobody knows what is normal there
     seen: np.ndarray                # where the map can be judged
     unusual: Dict[str, np.ndarray]  # and where algae or muddy water are unusual there, also in small places
 
 
-@lru_cache(maxsize=1)
 def watched_sea() -> np.ndarray:
     """Where the pixels of a daily map lie wholly in watched sea and away from the shore."""
+    return _watched()[0]
+
+
+def near_shore() -> float:
+    """The share of the watched sea that is not in `watched_sea()`."""
+    return _watched()[1]
+
+
+@lru_cache(maxsize=1)
+def _watched() -> Tuple[np.ndarray, float]:
     bounds = map_bounds()
     shape = round((bounds[3] - bounds[1]) / STEP_M), round((bounds[2] - bounds[0]) / STEP_M)
     with rasterio.open(AREA_FOLDER / "sea_mask.tif") as file:
         # Reading whole at 100 m and then thinning keeps the memory small.
         fine = file.read(1, window=from_bounds(*bounds, transform=file.transform), boundless=True, fill_value=0,
                          out_shape=(shape[0] * 5, shape[1] * 5), resampling=Resampling.nearest) > 0
-    margin = round(SHORE_MARGIN_M / 100)
+    margin, whole = round(SHORE_MARGIN_M / 100), int(fine.sum())
     fine = ndimage.uniform_filter(fine.astype(np.float32), 2 * margin + 1, mode="constant") > 0.999
-    return fine.reshape(shape[0], 5, shape[1], 5).all(axis=(1, 3))
+    away = fine.reshape(shape[0], 5, shape[1], 5).all(axis=(1, 3))
+    return away, 1 - 25 * int(away.sum()) / whole
 
 
 def normal_of(month: int) -> Normal:
@@ -111,7 +122,9 @@ def find_unusual(found: DayMap, normal: Normal, sea: np.ndarray) -> MapResult:
     seen = ndimage.minimum_filter(believed, 2 * CLOUD_MARGIN + 1, mode="nearest")
     by = found.chlorophyll.shape[0] // normal.chlorophyll.shape[0]
     usual = {name: _finer(getattr(normal, name), by) for name in Normal.__dataclass_fields__}
-    seen &= sea & np.isfinite(usual["chlorophyll"]) & np.isfinite(usual["mud"])
+    known = np.isfinite(usual["chlorophyll"]) & np.isfinite(usual["mud"])
+    seen &= sea & known
+    count = max(1, int(sea.sum()))
 
     above = {}
     for kind, name in (("algae", "chlorophyll"), ("muddy_water", "mud")):
@@ -129,8 +142,8 @@ def find_unusual(found: DayMap, normal: Normal, sea: np.ndarray) -> MapResult:
     place = Affine.translation(found.bounds[0], found.bounds[3]) @ Affine.scale(found.step_m, -found.step_m)
     finds = [find for kind, where in (("algae", algae), ("muddy_water", mud))
              for find in _outline(kind, where, *above[kind][1:], believed, sea, place, found.step_m)]
-    return MapResult(sorted(finds, key=lambda find: -find.area_km2), float(seen.sum() / max(1, sea.sum())),
-                     seen, {"algae": algae, "muddy_water": mud})
+    return MapResult(sorted(finds, key=lambda find: -find.area_km2), float(seen.sum() / count),
+                     float((sea & ~known).sum() / count), seen, {"algae": algae, "muddy_water": mud})
 
 
 def _finer(values: np.ndarray, by: int) -> np.ndarray:

@@ -13,7 +13,8 @@ Each window gets a small picture in `masks/` that gives a kind to each pixel, or
   stays unknown.
 
 `labels.csv` has one row per window: what it shows in my opinion, and whether it belongs to the lists for
-learning or for the exam. Whole places and whole days are kept for the exam, chosen before any training.
+learning or for the exam. Whole places are kept for the exam, chosen before any training. Only Oil Rocks is in both
+lists, with different days, because films were found nowhere else.
 """
 
 from __future__ import annotations

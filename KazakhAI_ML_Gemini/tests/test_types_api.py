@@ -30,7 +30,7 @@ def api(client, db, monkeypatch):
                                       published_at=None, orbit_direction="descending", relative_orbit=None, footprint=SQUARE,
                                       sea_area_km2=5000.0)], source)
         db.image_read(db.claim_image(NOW, source=source), SavedFile(f"{source}/{name}.tif", "ab" * 32, 9000), 8.5,
-                      CheckResult("possible_slicks" if finds else "nothing_found", 0.8, {"clouds_or_shore": 0.2}, None, None, None,
+                      CheckResult("possible_slicks" if finds else "nothing_found", 0.8, {"clouds": 0.2}, None, None, None,
                                   "colour-map-2", list(finds)), NOW)
         return db.patches_of(name)[0]["patch_id"] if finds else None
 
@@ -66,7 +66,8 @@ def test_images_stay_radar_images(api, db):
     assert [image["image_id"] for image in api.get("images")["images"]] == ["RADAR"]
     assert [row["platform"] for row in api.get("satellites")["satellites"]] == ["sentinel-1a"]
     one = api.get("images/S3-2026-12-28")
-    assert one["image"]["platform"] == "sentinel-3" and one["image"]["check"]["left_out"] == {"clouds_or_shore": 0.2}
+    assert one["image"]["platform"] == "sentinel-3" and one["image"]["check"]["left_out"] == {"clouds": 0.2}
+    assert one["image"]["checked_for_oil"] is False and one["image"]["detector_tested"] is True      # a map cannot show oil
     assert one["possible_slicks"][0]["likely_type"] == "algae"
 
 

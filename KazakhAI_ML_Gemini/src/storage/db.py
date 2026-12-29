@@ -58,6 +58,7 @@ SAME_PASS = timedelta(minutes=10)
 SAME_DAY = timedelta(hours=24)
 # Daily maps show a bloom again and again. Within this time it stays one find.
 SAME_BLOOM = timedelta(days=7)
+GROWN = 2                       # times the area that was judged, then people are asked again
 ANSWERS = ("oil", "algae", "muddy_water", "not_oil", "unsure")
 
 Period = Tuple[datetime, datetime]  # from, up to but not including
@@ -236,6 +237,11 @@ class Database:
                                                for value in (getattr(image, c) for c in columns))]).rowcount
                 for image in images)
 
+    def photos_between(self, start: datetime, end: datetime) -> List[str]:
+        """The IDs of the listed photos of a period."""
+        return [row["image_id"] for row in self._all("SELECT image_id FROM images WHERE source = 'photo' AND captured_at >= %s "
+                                                     "AND captured_at < %s", (start, end))]
+
     def add_received(self, image: Dict[str, Any], saved: SavedFile, now: datetime) -> bool:
         """Keeps an image that was sent to us, and puts it in the queue for its check. False if it is there already."""
         row = {**image, "capture_ended_at": image["captured_at"], "published_at": now, "stored_at": now, "status": "stored",
@@ -391,16 +397,18 @@ class Database:
                 self._save("patch_pictures", ("patch_id", "png"), {"patch_id": number, "png": png})
 
     def _judged_this_week(self, image: Dict[str, Any], patch: PossibleSlick) -> bool:
-        """A bloom stays for weeks and is on every map, but people should judge it once. If nobody has answered for
-        the earlier find at this place yet, the new one takes its place."""
+        """A bloom stays for weeks and is on every map, but people should judge it once a week, unless it has grown
+        a lot. If nobody has answered for the earlier find at this place yet, the new one takes its place."""
         earlier = self._all(
-            f"SELECT p.patch_id, p.outline, r.answer FROM {self._JUDGED} WHERE i.source = 'map' AND i.image_id <> %s "
+            f"SELECT p.patch_id, p.outline, p.area_km2, r.answer FROM {self._JUDGED} WHERE i.source = 'map' AND i.image_id <> %s "
             "AND p.likely_type IN (%s, 'unknown') AND i.captured_at BETWEEN %s AND %s ORDER BY p.patch_id",
             (image["image_id"], patch.likely_type, image["captured_at"] - SAME_BLOOM, image["captured_at"] + SAME_BLOOM))
         there = [find for find in earlier if overlap(find["outline"], patch.outline)]
-        if any(find["answer"] for find in there):
+        judged = [find["area_km2"] for find in there if find["answer"]]
+        if judged and patch.area_km2 < GROWN * max(judged):
+            logger.info(f"{image['image_id']}: {patch.likely_type} on {patch.area_km2} km2 was already judged this week.")
             return True
-        self._run("DELETE FROM patches WHERE patch_id = ANY(%s)", ([find["patch_id"] for find in there],))
+        self._run("DELETE FROM patches WHERE patch_id = ANY(%s)", ([find["patch_id"] for find in there if not find["answer"]],))
         return False
 
     def finds_around(self, moment: datetime, apart: timedelta) -> List[Dict[str, Any]]:
@@ -507,6 +515,10 @@ class Database:
         self._run("INSERT INTO reviews (patch_id, reviewer, answer, note, incident_id, reviewed_at) "
                   "VALUES (%s, %s, %s, %s, %s, %s)", (patch_id, reviewer, answer, note, incident_id, now))
 
+    def move_pieces(self, incident_id: str, to: str) -> None:
+        """Puts the finds of one incident into another. The answers stay as they are."""
+        self._run("UPDATE reviews SET incident_id = %s WHERE incident_id = %s", (to, incident_id))
+
     def reviews_of(self, patch_id: int) -> List[Dict[str, Any]]:
         """All answers about a patch, the latest first."""
         return self._all("SELECT * FROM reviews WHERE patch_id = %s ORDER BY review_id DESC", (patch_id,))
@@ -539,7 +551,9 @@ class Database:
     def _with_age(incident: Dict[str, Any]) -> Dict[str, Any]:
         """Answers "active" or "past" for an incident that is confirmed."""
         if incident["status"] == "confirmed":
-            young = datetime.now(timezone.utc) - incident["detected_at"] <= INCIDENT_ACTIVE
+            # A bloom is not asked about again for a week, so the answer counts that long.
+            lasts = INCIDENT_ACTIVE if incident["pollution_type"] in (None, "oil_hydrocarbon") else SAME_BLOOM
+            young = datetime.now(timezone.utc) - incident["detected_at"] <= lasts
             incident["status"] = "active" if young else "past"
         return incident
 

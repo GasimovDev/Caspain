@@ -75,8 +75,10 @@ Radar sees a smooth place, but not what makes it smooth. So the backend also loo
 - A photo makes a find where the network sees oil or algae. A map makes a find where chlorophyll or mud is at least three times
   the normal value, on at least 20 km² for algae and 50 km² for mud. The north and the river mouths are always muddy, so
   mud there is no find.
-- For each find, [`kind.py`](KazakhAI_ML_Gemini/src/detection/kind.py) compares radar, photo and map of the same place within 24 hours. If two agree,
-  the confidence is `high`. If they do not agree, the type is `unknown`. Radar alone gives oil with `low` confidence.
+- For each find, [`kind.py`](KazakhAI_ML_Gemini/src/detection/kind.py) compares radar, photo and map of the same place within 24 hours. If a photo
+  shows a type and one of the others agrees, the confidence is `high`. If they do not agree, the type is `unknown`. Radar
+  alone gives oil with `low` confidence, also in muddy water, because mud does not make the sea smooth.
+- A bloom is on the map every day. People are asked about it once a week, or when it has grown to twice the size.
 - The type is named again whenever a new image, photo or map arrives, until a person has answered.
 
 The networks run on an ordinary processor. Each file is only used if its checksum is the one that was tested. If the
@@ -91,7 +93,8 @@ is a likely one until a person or a water sample confirms it.
 - A reviewer answers with a key of their own. The latest answer counts, and every answer is kept with its name and time.
 - "Oil", "algae" and "muddy water" make an incident of that type, or add a piece to one that a satellite saw on the same pass, or
   another satellite at the same place within 24 hours. The incident is built from its pieces after every answer, so a
-  correction changes it, and without any piece it is `withdrawn`.
+  correction changes it, and without any piece it is `withdrawn`. Its size is that of the pass that saw most of it. What
+  the same satellite sees again on a later pass is a new incident.
 - Values that nobody measured, such as toxicity or priority, are `null`.
 
 "Confirmed" means that a person judged the image, not that the water was sampled. The rules are in

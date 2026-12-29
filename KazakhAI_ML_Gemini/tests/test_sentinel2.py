@@ -199,6 +199,19 @@ def test_thin_high_clouds_are_not_clear(archive, tmp_path):
     assert not list(tmp_path.glob("*.jp2"))
 
 
+def test_the_edge_of_the_track_is_not_clear(archive, tmp_path):
+    """Beside the edge of what the satellite saw, the network took clean water for oil."""
+    name = GRANULE + "IMG_DATA/T39TVE_20260713T072619_B04.jp2"
+    with rasterio.MemoryFile(archive.files[name]) as memory, memory.open() as file:
+        half, res = file.read(1), file.res[0]
+    half[:, :half.shape[1] // 2] = 0
+    archive.files[name] = picture(tmp_path, half, res)
+    scene = scene_from(NAME)
+    clear = read_photo(scene, read_details(scene, archive), (399960, 4500000 - 2400, 399960 + 2400, 4500000), tmp_path, session=archive).clear
+    edge = int(np.flatnonzero(clear[40])[0])
+    assert edge == round(half.shape[1] // 2 * res / 20) + 10               # 200 m
+
+
 def test_a_photo_with_a_missing_band_is_refused(archive):
     del archive.files[GRANULE + "IMG_DATA/T39TVE_20260713T072619_B11.jp2"]
     details = read_details(scene_from(NAME), archive)

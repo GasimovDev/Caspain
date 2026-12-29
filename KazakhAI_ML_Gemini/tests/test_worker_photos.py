@@ -1,5 +1,6 @@
 """How the worker fetches colour photos and daily maps next to the radar images. The sources are replaced."""
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -244,10 +245,40 @@ def test_photos_and_maps_can_be_switched_off(world, db, monkeypatch, setting, ph
 
 def test_without_the_network_there_are_no_photos(world, db, monkeypatch):
     monkeypatch.setattr(worker_module, "load", lambda name: None)
+    monkeypatch.setattr(worker_module, "CHECKSUMS", {"photo": "ab"})
     world.photos = [photo(8)]
     work(world.worker())
     assert world.photo_windows == [] and not db.worker_status()["photos"]
     assert db.worker_status()["last_error"] == "The network for photos cannot be used, so photos are switched off."
+
+
+def test_a_network_that_is_not_there_yet_is_no_problem(world, db, monkeypatch):
+    """Otherwise its message would hide the real problems, every half an hour."""
+    monkeypatch.setattr(worker_module, "load", lambda name: None)
+    monkeypatch.setattr(worker_module, "CHECKSUMS", {})
+    world.worker().tick()
+    assert not db.worker_status()["photos"] and db.worker_status()["last_error"] is None
+
+
+def test_a_radar_network_that_cannot_be_used_is_reported(world, db, monkeypatch):
+    real = worker_module.load
+    monkeypatch.setattr(worker_module, "load", lambda name: None if name == "radar" else real(name))
+    monkeypatch.setattr(worker_module, "CHECKSUMS", {"photo": "ab", "radar": "cd"})
+    world.worker().tick()
+    assert db.worker_status()["last_error"] == "The network for radar images cannot be used, so the fixed rules look for slicks."
+
+
+def test_a_photo_that_was_processed_twice_is_read_once(world, db):
+    """The archive sometimes gets the same photo again hours later, with another number of the processing."""
+    first = photo(8)
+    again = replace(first, image_id=first.image_id[:-15] + "20261229T235959")
+    world.photos = [first]
+    worker = world.worker()
+    work(worker)
+    world.photos = [first, again]
+    world.now += timedelta(hours=1)
+    work(worker)
+    assert db.image(again.image_id) is None and world.read.count(first.image_id) == 1
 
 
 @pytest.mark.parametrize("name", ["PHOTOS", "MAPS"])

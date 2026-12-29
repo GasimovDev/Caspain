@@ -56,12 +56,16 @@ def look_through(photo: Photo, network: Network, target: Path) -> CheckResult:
     sea = ndimage.minimum_filter(watched, size, mode="nearest")
     seen = sea & photo.clear
 
-    kinds = np.zeros(seen.shape, np.uint8)              # 0 is not seen, 1 is the first kind of the network
+    # 0 is not seen, 1 is the first kind of the network, and one more than the last means that it is not sure enough
+    kinds = np.zeros(seen.shape, np.uint8)
+    limits = {name: 100 * float(network.notes.get(f"{name}_from", "2")) for name in FINDS}     # without a limit it never counts
     chances = {name: np.zeros(seen.shape, np.uint8) for name in FINDS if name in network.kinds}
     for rows, columns, answer in pieces(network, _Light(photo), seen):
         kinds[rows, columns] = answer.argmax(axis=0) + 1
         for name, chance in chances.items():
-            chance[rows, columns] = np.round(answer[network.kinds.index(name)] * 100)
+            number = network.kinds.index(name)
+            chance[rows, columns] = np.round(answer[number] * 100)
+            kinds[rows, columns][(kinds[rows, columns] == number + 1) & (chance[rows, columns] < limits[name])] = len(network.kinds) + 1
     hidden = [network.kinds.index(name) + 1 for name in NOT_SEEN if name in network.kinds]
     seen &= ~np.isin(kinds, hidden)
     kinds[~seen] = 0
@@ -69,8 +73,7 @@ def look_through(photo: Photo, network: Network, target: Path) -> CheckResult:
 
     places = []
     for name, chance in chances.items():
-        limit = 100 * float(network.notes.get(f"{name}_from", "2"))     # without a limit it makes no finds
-        places += [(name, *place) for place in _outline(np.where(seen, chance, 0), limit, photo)]
+        places += [(name, *place) for place in _outline(np.where(seen, chance, 0), limits[name], photo)]
     watched_count, sea_count = max(1, int(watched.sum())), int(sea.sum())
     share = float(seen.sum() / watched_count)
     left_out = {"shore": round(1 - sea_count / watched_count, 3), "clouds": round((sea_count - int(seen.sum())) / watched_count, 3)}
@@ -146,7 +149,7 @@ def _on_the_map(photo: Photo, places: List[Tuple[Any, ...]]) -> List[PossibleSli
     finds = []
     for number, (name, shape, centre, area_km2, length_km, score) in enumerate(places):
         (lon,), (lat,) = transform(CRS, "EPSG:4326", [centre[0]], [centre[1]])
-        kind = likely_type("photo", PhotoView(photo.scene.captured_at, 1.0, {FINDS[name]: score / 100}))
+        kind = likely_type("photo", PhotoView(photo.scene.captured_at, 1.0, {FINDS[name]: 1.0}))
         others = [other for index, other in enumerate(outlines) if index != number]
         finds.append(PossibleSlick(
             outline=outlines[number], centre_lat=round(lat, 5), centre_lon=round(lon, 5), area_km2=round(area_km2, 2),

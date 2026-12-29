@@ -54,6 +54,7 @@ def service(monkeypatch):
     monkeypatch.setattr(day_map, "fetch_colour", answer("colour"))
     monkeypatch.setattr(day_map, "fetch_heat", answer("heat"))
     monkeypatch.setattr(day_map, "watched_sea", lambda: np.ones((SIDE, SIDE), bool))
+    monkeypatch.setattr(day_map, "near_shore", lambda: 0.05)
     usual = (np.full((SIDE // 5, SIDE // 5), value, "float32") for value in (0.3, 0.15, 0.2, 0.15))
     normal = Normal(*usual)
     monkeypatch.setattr(day_map, "normal_of", lambda month: normal)
@@ -78,7 +79,9 @@ def test_a_day_with_a_bloom_and_a_plume(service, tmp_path):
     assert read.units_spent == 8.5 and read.captured_at == datetime(2026, 7, 15, 6, 41, tzinfo=UTC)
     found = read.found
     assert (found.result, found.detector) == ("possible_slicks", "colour-map-2")
-    assert found.checkable_share > 0.9 and found.left_out == {"clouds_or_shore": pytest.approx(1 - found.checkable_share, abs=0.002)}
+    assert found.checkable_share > 0.9 and set(found.left_out) == {"clouds", "shore", "no_normal"}
+    assert found.left_out["shore"] == 0.05 and found.left_out["no_normal"] == 0
+    assert found.checkable_share + sum(found.left_out.values()) == pytest.approx(1, abs=0.002)
     plume, bloom = found.patches            # the larger one first
     assert (plume.likely_type, bloom.likely_type) == ("muddy_water", "algae")
     assert (plume.type_confidence, bloom.type_confidence) == ("medium", "medium")
@@ -140,6 +143,16 @@ def test_clouds_everywhere_make_the_day_not_reliable(service, tmp_path):
 def test_a_quiet_day_has_no_finds(service, tmp_path):
     service.colour = measured(chlorophyll=np.full((SIDE, SIDE), 0.3, "float32"), mud=np.full((SIDE, SIDE), 0.2, "float32"))
     assert check_day(DAY, tmp_path / "map.tif").found.result == "nothing_found"
+
+
+def test_sea_without_a_normal_value_is_not_called_cloudy(service, tmp_path, monkeypatch):
+    """In December and January nobody knows what is normal in almost half of the sea."""
+    known = day_map.normal_of(7)
+    half = known.mud.copy()
+    half[:, :20] = np.nan
+    monkeypatch.setattr(day_map, "normal_of", lambda month: replace(known, mud=half))
+    left_out = check_day(DAY, tmp_path / "map.tif").found.left_out
+    assert left_out["no_normal"] == pytest.approx(0.475, abs=0.001) and left_out["clouds"] < 0.03
 
 
 def test_a_day_without_a_pass_is_an_error_to_try_again(service, tmp_path):

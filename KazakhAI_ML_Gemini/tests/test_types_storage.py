@@ -1,7 +1,7 @@
 """Photos, daily maps and the likely type of a find in the database, and one incident for what several of them see."""
 import shutil
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import psycopg
 import pytest
@@ -83,6 +83,27 @@ def test_a_bloom_that_lasts_is_one_find(db):
     assert len(read(db, "M5", "map", seen(), captured=NOW - HOUR)) == 1
 
 
+def test_a_bloom_that_grows_is_asked_again(db):
+    """Expected: the answer about 25 km2 does not hide a bloom that is twice as large the next day."""
+    (small,) = read(db, "M1", "map", seen(area_km2=25.0), captured=NOW - 4 * DAY)
+    say(db, small, "algae")
+    assert read(db, "M2", "map", seen(area_km2=45.0), captured=NOW - 3 * DAY) == []
+    (large,) = read(db, "M3", "map", seen(area_km2=50.0), captured=NOW - 2 * DAY)
+    (larger,) = read(db, "M4", "map", seen(area_km2=900.0), captured=NOW - DAY)
+    assert numbers(db.candidates()) == [larger] and large != larger
+    say(db, larger, "not_oil")
+    assert read(db, "M5", "map", seen(area_km2=1000.0), captured=NOW) == []
+
+
+def test_a_confirmed_bloom_counts_for_the_week_in_which_it_is_not_asked_again(db):
+    today = datetime.now(timezone.utc)
+    (bloom,) = read(db, "M1", "map", seen(), captured=today - 6 * DAY)
+    (radar,) = found(db, "A", slick(), captured=today - 6 * DAY)
+    assert say(db, bloom, "algae")["incident"]["status"] == "active" and say(db, radar)["incident"]["status"] == "past"
+    (older,) = read(db, "M0", "map", seen("muddy_water"), captured=today - 8 * DAY)
+    assert say(db, older, "muddy_water")["incident"]["status"] == "past"
+
+
 def test_photos_of_two_days_are_both_kept(db):
     read(db, "P1", "photo", seen(), captured=NOW - 2 * DAY)
     read(db, "P2", "photo", seen(), captured=NOW - DAY)
@@ -125,6 +146,55 @@ def test_radar_photo_and_map_of_one_thing_are_one_incident(db):
     say(db, daily, "not_oil")
     say(db, two, "not_oil")
     assert everything(db) == {name: ("confirmed", 12.0)}
+
+
+def test_a_photo_over_two_pieces_makes_them_one_incident_in_every_order(db):
+    """Expected: the photo shows one film where radar showed two pieces, so there is one incident of 20 km2."""
+    wide = {"type": "MultiPolygon", "coordinates": [[[[50.9, 41.9], [52.2, 41.9], [52.2, 43.2], [50.9, 43.2], [50.9, 41.9]]]]}
+    one, two = found(db, "A", slick(90, area_km2=10.0), replace(slick(80, area_km2=8.0), outline=ELSEWHERE))
+    (photo,) = read(db, "P", "photo", seen("oil", outline=wide, area_km2=20.0), captured=NOW - 8 * HOUR)
+    first, second = (say(db, patch)["incident"]["incident_id"] for patch in (one, two))
+    assert first != second
+    assert say(db, photo)["incident"]["incident_id"] == first
+    assert everything(db) == {first: ("confirmed", 20.0), second: ("withdrawn", 8.0)}
+    assert {db.candidate(patch)["incident_id"] for patch in (one, two, photo)} == {first}
+    say(db, photo, "not_oil")
+    assert everything(db)[first] == ("confirmed", 18.0)          # both were seen on the same pass
+    say(db, two, "not_oil")
+    assert say(db, two)["incident"]["incident_id"] == first and [row["answer"] for row in db.reviews_of(two)] == ["oil", "not_oil", "oil"]
+
+
+def test_the_same_oil_on_two_passes_of_a_satellite_is_not_added_up(db):
+    """Expected: the third find is a new sighting. It gets its own incident, as when a person names the first one."""
+    (morning,) = found(db, "A", slick(area_km2=10.0), captured=NOW - 20 * HOUR)
+    (photo,) = read(db, "P", "photo", seen("oil", area_km2=9.0), captured=NOW - 15 * HOUR)
+    (evening,) = found(db, "B", slick(area_km2=11.0), captured=NOW - 8 * HOUR)
+    name = say(db, morning)["incident"]["incident_id"]
+    assert say(db, photo)["incident"]["incident_id"] == name
+    other = say(db, evening)["incident"]["incident_id"]
+    assert other != name and everything(db) == {name: ("confirmed", 10.0), other: ("confirmed", 11.0)}
+    assert "same pass" in refused(409, db, evening, incident=name)
+
+
+def test_a_leak_that_lasts_is_one_incident_a_day(db):
+    """Expected: no chain over days. Yesterday's sighting is still active, and nothing is added up."""
+    today = datetime.now(timezone.utc)
+    names = []
+    for day in (4, 3, 2, 1):
+        (radar,) = found(db, f"R{day}", slick(area_km2=10.0), captured=today - day * DAY)
+        (photo,) = read(db, f"P{day}", "photo", seen("oil", area_km2=9.0), captured=today - day * DAY + 5 * HOUR)
+        names.append(say(db, radar)["incident"]["incident_id"])
+        assert say(db, photo)["incident"]["incident_id"] == names[-1]
+    assert len(set(names)) == 4 and set(everything(db).values()) == {("confirmed", 10.0)}
+    assert [db.incident_by_id(name)["status"] for name in names] == ["past", "past", "active", "active"]
+
+
+def test_pieces_of_two_passes_that_were_joined_are_not_added_up(db):
+    one, two = (found(db, name, slick(area_km2=area), captured=when)[0]
+                for name, area, when in (("A", 10.0, NOW - 20 * HOUR), ("B", 11.0, NOW - 8 * HOUR)))
+    name = say(db, one)["incident"]["incident_id"]
+    db.add_review(two, "reviewer-1", "oil", None, name, NOW)
+    assert say(db, two)["incident"]["size_km2"] == 11.0
 
 
 def test_other_places_and_other_days_stay_apart(db):
