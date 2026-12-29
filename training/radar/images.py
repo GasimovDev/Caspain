@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Tuple
 
 import numpy as np
 
@@ -58,9 +58,22 @@ def read(folder: Path, masks: Path) -> Images:
                     oil[number] = file.read(1).reshape(256, 8, 256, 8).mean((1, 3)) >= 0.5
         np.savez(kept, db=db, oil=oil, **{name: np.array([row[name[:-1]] for row in rows]) for name in ("kinds", "lists", "names")})
     stored = np.load(kept, allow_pickle=False)
-    db = stored["db"]
+    db, known = filled(stored["db"])
+    return Images(db, stored["oil"] & known, known, *(stored[name] for name in ("kinds", "lists", "names")))
+
+
+def filled(db: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """The images with the middle value where they have no data, and where they have data."""
     known = np.isfinite(db).all(axis=1)
     for number in np.flatnonzero(~known.all(axis=(1, 2))):
         for band in db[number]:
             band[~np.isfinite(band)] = np.nanmedian(band.astype(np.float32)) if np.isfinite(band).any() else -22
-    return Images(db, stored["oil"] & known, known, *(stored[name] for name in ("kinds", "lists", "names")))
+    return db, known
+
+
+def with_ordinary(images: Images, folder: Path) -> Images:
+    """Together with the pieces of ordinary Caspian images that ordinary.py wrote. They have no oil and are learned from."""
+    db, known = filled(np.load(folder / "pieces.npy"))
+    count = len(db)
+    return Images(np.concatenate([images.db, db]), np.concatenate([images.oil, np.zeros_like(known)]), np.concatenate([images.known, known]),
+                  *(np.concatenate([old, np.full(count, name)]) for old, name in ((images.kinds, "ordinary"), (images.lists, "learn"), (images.names, "caspian"))))

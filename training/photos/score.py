@@ -5,11 +5,13 @@ How good the network for photos is.
 
 With "tune" it shows the F1 on the places of MADOS to tune with, and how many Caspian windows of
 the list "learn" would get a find of oil or algae for different limits. The limits are chosen from
-that. "exam" is looked at once, with the limits that were chosen.
+that. "exam" is looked at once, with the limits that were chosen. As in the backend, only the open
+sea counts, 400 m from the shore, because on land roofs, roads and tanks look like anything.
 """
 
 from __future__ import annotations
 
+import csv
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -19,12 +21,17 @@ import numpy as np
 import torch
 from scipy import ndimage
 
-from data import UNKNOWN, Window, caspian, mados
+from data import CASPIAN, UNKNOWN, Window, caspian, mados
 from model import KINDS, PhotoNet
 from train import MEAN, SPREAD, f1, look
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "KazakhAI_ML_Gemini"))
+from src.area.area import sea_mask  # noqa: E402
+
 LIMITS = (0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 KM2 = 0.02 ** 2
+SHORE = 20                  # pixels of 20 m
+SIDE = 700                  # pixels of a window
 
 
 def finds(chance: np.ndarray, limit: float, smallest_km2: float = 1.0, together: int = 15) -> List[float]:
@@ -35,13 +42,28 @@ def finds(chance: np.ndarray, limit: float, smallest_km2: float = 1.0, together:
     return sorted((float(one) for one in area[1:] if one >= smallest_km2), reverse=True)
 
 
+def open_sea() -> Dict[str, np.ndarray]:
+    """For each window: the pixels that lie in the watched sea, away from the shore."""
+    result = {}
+    with (CASPIAN / "windows.csv").open(encoding="utf-8") as file:
+        for row in csv.DictReader(file):
+            left, top = float(row["left"]), float(row["top"])
+            west, north = 40 * np.floor(left / 40), 40 * np.ceil(top / 40)      # on the grid of the shoreline
+            size = SIDE * 20 + 40
+            sea = sea_mask((west, north - size, west + size, north)).repeat(2, 0).repeat(2, 1)
+            down, across = round((north - top) / 20), round((left - west) / 20)
+            result[row["window"]] = ndimage.minimum_filter(sea, 2 * SHORE + 1, mode="nearest")[down:down + SIDE, across:across + SIDE]
+    return result
+
+
 def windows(network: PhotoNet, chosen: List[Window], limits: Sequence[float]) -> None:
     """For each kind of window: how many get a find, and what the network says about the labelled pixels."""
     count: Dict[tuple, int] = defaultdict(int)
+    sea = open_sea()
     for window in chosen:
-        chances = look(network, np.pad(window.colours[None], ((0, 0), (0, 0), (0, 4), (0, 4)), mode="edge"))[0][:, :700, :700]
+        chances = look(network, np.pad(window.colours[None], ((0, 0), (0, 0), (0, 4), (0, 4)), mode="edge"))[0][:, :SIDE, :SIDE]
         best = chances.argmax(0)
-        chances[:, best == KINDS.index("cloud")] = 0
+        chances[:, (best == KINDS.index("cloud")) | ~sea[window.name]] = 0
         share = np.bincount(best.ravel(), minlength=len(KINDS)) / best.size
         known = window.kinds != UNKNOWN
         right = float((best == window.kinds)[known].mean()) if known.any() else float("nan")

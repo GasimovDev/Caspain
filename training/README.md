@@ -12,7 +12,10 @@ The results are in [the plan of the AI](../docs/superpowers/plans/2026-12-29-pol
   `tune`, and `exam` is looked at once, at the end. Images of the same place are always in the same list.
 - **A network is only used if it wins.** The one for radar has to beat the fixed rules of the detector on the exam list.
 - **Images of the Caspian count most.** Public images come from other seas. So 100 windows of the Caspian were chosen and
-  outlined by hand for this project. Until people of the team have checked them, they are the judgement of one AI.
+  outlined by hand for this project. One person of the team has checked the six windows with oil and found them right. The
+  other outlines are the judgement of one AI.
+- **Then learn from ordinary images.** The public images show few small clouds, contrails and shallow bays. So each network is
+  trained a second time, with ordinary images of the Caspian in which nobody sees oil. In them it only learns what is not oil.
 
 ## What is here
 
@@ -24,7 +27,10 @@ The results are in [the plan of the AI](../docs/superpowers/plans/2026-12-29-pol
 | `caspian/choose.py` | Chooses the 100 windows of the Caspian and downloads them, into `caspian/windows.csv` |
 | `caspian/labels.py` | Writes our outlines of these windows, into `caspian/masks/` and `caspian/labels.csv` |
 | `caspian/make_pictures.py` | Makes a PDF and a table with which two people check these outlines. `caspian/pages.csv` says which page is which window |
+| `caspian/checks.csv` | Which of these outlines a person has checked |
+| `caspian/ordinary.py` | Downloads pieces of ordinary, mostly cloudy photos of the Caspian without oil, from `caspian/ordinary.csv` |
 | `photos/train.py`, `photos/score.py` | Train the network for photos, and show how good it is |
+| `radar/ordinary.py` | Downloads ordinary radar images of the Caspian, from `sets/radar-ordinary.csv` |
 | `radar/train.py`, `radar/compare.py` | Train the network for radar images, and compare it with the fixed rules |
 | `maps/history.py`, `maps/normal.py` | Download the daily maps of two years, and work out what is normal |
 | `export.py` | Turns a trained network into the file that the server uses |
@@ -39,12 +45,16 @@ D=data                                                # a folder outside of the 
 
 python fetch_photos.py $D/mados                       # about an hour
 python caspian/choose.py $D/caspian                   # about an hour
-python photos/train.py $D/mados $D/caspian $D/photo.pt 40
+python photos/train.py $D/mados $D/caspian $D/photo-first.pt 40
+python caspian/ordinary.py $D/ordinary-photos         # about an hour
+python photos/train.py $D/mados $D/caspian $D/photo.pt 25 4 1 $D/ordinary-photos $D/photo-first.pt
 python photos/score.py $D/mados $D/caspian $D/photo.pt tune
 
 for kind in oil lookalike plain; do python fetch_radar.py $kind $D/radar; done      # two hours or more
 python split.py $D/radar
-python radar/train.py $D/radar $D/masks $D/radar.pt 60       # masks: the folder Mask_oil from the same record as the oil images
+python radar/train.py $D/radar $D/masks $D/radar-first.pt 60 # masks: the folder Mask_oil from the same record as the oil images
+python radar/ordinary.py $D/ordinary-radar            # about 3,000 units of Copernicus, needs its login
+python radar/train.py $D/radar $D/masks $D/radar.pt 20 4 1 $D/ordinary-radar $D/radar-first.pt
 
 python maps/history.py $D/maps                        # about 80 units of Copernicus, needs its login
 python maps/normal.py $D/maps
