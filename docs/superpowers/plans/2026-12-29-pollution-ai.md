@@ -8,7 +8,7 @@ It is step 6 of the approved [Caspian backend design](../specs/2026-12-28-caspia
 
 ## Result
 
-Built on 29 December 2026 as version 3.5.0. The backend now names the likely type of each find: oil, algae or muddy water. Radar finds dark places, photos find algae, and the daily maps find algae and mud. Two pass marks were missed, so two things are less than hoped: photos do not report oil, and the radar network does not replace the rules.
+Built and live since 29 December 2026 as version 3.5.0 ([pull request 7](https://github.com/GasimovDev/Caspain/pull/7)). The backend now names the likely type of each find: oil, algae or muddy water. Radar finds dark places, photos find algae, and the daily maps find algae and mud. Three pass marks were missed, so two things are less than hoped: photos do not report oil, and the radar network does not replace the rules.
 
 | Claim | Pass mark | Result | Passed? |
 | --- | --- | --- | --- |
