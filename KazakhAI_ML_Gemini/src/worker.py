@@ -169,11 +169,7 @@ class Worker:
                 path = Path(folder) / "image.tif"
                 result = self._fetch(image, path)
                 units = result.units_spent
-                # With the checksum in the name, a second download of the image is never in the way
-                # of a first one that was saved but not noted in the database.
-                captured = image["captured_at"].astimezone(timezone.utc)
-                name = f"{image['image_id']}-{files.checksum(path)[:12]}.tif"
-                saved = files.save(path, f"radar/{captured:%Y/%m}/{name}")
+                saved = files.save(path, files.image_key(path, image["image_id"], image["captured_at"]))
         except BaseException as exc:
             return self._not_stored(image, exc, getattr(exc, "units_spent", units))
         self._note_stored(image, saved, result)

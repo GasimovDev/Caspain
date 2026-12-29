@@ -118,11 +118,12 @@ it, new images are listed as `waiting`.
 | `REFRESH_INTERVAL_SECONDS` | both | `3600` | Time between weather updates. |
 | `ADMIN_API_KEY` | API | not set | Key for the `/admin` addresses, in English letters and digits. While it is not set, they are closed. |
 | `REVIEWER_KEYS` | API | not set | The people who judge possible slicks, written `name:key,name:key`. A name has 1 to 30 letters, digits, `-` or `_`, and is public. A key has at least 20 English letters, digits or signs, without commas. While it is not set or has a mistake, nobody can answer, and the API's log says why. |
+| `SATELLITE_KEYS` | API | not set | The satellites whose owners send images, written `name:key,name:key` by the same rules. A name may not start with `sentinel-1`, and no key may also be in `REVIEWER_KEYS`. See [`docs/connect-a-satellite.md`](docs/connect-a-satellite.md). |
 | `CORS_ORIGINS` | API | `*` | Comma-separated frontend addresses. |
 | `PORT` | API | `8000` | HTTP port. Railway sets it. |
 | `CDSE_CLIENT_ID`, `CDSE_CLIENT_SECRET` | worker | not set | Copernicus login (an OAuth client). |
-| `BUCKET`, `ENDPOINT`, `REGION`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY` | worker | not set | Storage bucket for the images, S3-compatible. |
-| `IMAGE_DIR` | worker | not set | Folder for the images, for use on your own computer. Without it and without `BUCKET`, nothing is downloaded. |
+| `BUCKET`, `ENDPOINT`, `REGION`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY` | both | not set | Storage bucket for the images, S3-compatible. The API needs it only to take in images of other satellites. |
+| `IMAGE_DIR` | both | not set | Folder for the images, for use on your own computer. Give both programs the same one. Without it and without `BUCKET`, no image is downloaded or taken in. |
 
 Never put keys or passwords in the repo.
 

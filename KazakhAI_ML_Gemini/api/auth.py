@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import secrets
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, List, Optional
 
 from fastapi import Header, HTTPException, Security
 from fastapi.security import APIKeyHeader
@@ -84,6 +84,11 @@ def _satellites() -> Dict[str, str]:
             raise _BadSetting(f"SATELLITE_KEYS cannot be used. Part {number} has a name that starts with sentinel-1. "
                               "Those are the images we fetch ourselves.")
     return found
+
+
+def satellites_with_a_key() -> List[str]:
+    """The satellites that can send images right now."""
+    return [] if sending_problem() else list(_satellites())
 
 
 def _problem(read: Callable[[], Dict[str, str]]) -> Optional[str]:

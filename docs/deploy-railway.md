@@ -55,6 +55,7 @@ Never put any of these in the repo or in a chat.
    | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}`, exactly like this. Railway puts the real address in. |
    | `ADMIN_API_KEY` | Your admin key |
    | `REVIEWER_KEYS` | The people who judge possible slicks, see step 8. You can add it later. |
+   | `SATELLITE_KEYS` | Only if another satellite sends images, see step 9. You can add it later. |
    | `CORS_ORIGINS` | The address of the frontend, for example `https://example.com`. Several are separated by commas. |
    | `REFRESH_INTERVAL_SECONDS` | Leave it out for hourly weather. If you set it, give both services the same number. |
 

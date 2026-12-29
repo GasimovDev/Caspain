@@ -5,6 +5,27 @@ the shape of its answer.
 
 ---
 
+## What changed in 3.4.0
+
+The owner of another radar satellite can now send images to the backend. They go through the same search as those of
+Sentinel-1. **Nothing was removed or renamed.**
+
+| Address | What is new |
+| :--- | :--- |
+| `/satellites` | New. For each satellite: its images, and what people said about the finds in them, see 3.11 |
+| `/images`, `/images/{image_id}`, `/candidates`, `/candidates/{patch_id}` | New field `detector_tested`. `platform` can be another satellite, for example `"kazsar-1"` |
+| `/health` | New part `sending`, and `images.sentinel_1` |
+| `POST /images` | New, for the computer of a satellite's owner, see [`docs/connect-a-satellite.md`](docs/connect-a-satellite.md). A frontend never calls it |
+
+What the frontend needs to do:
+
+1. Show the `platform` of an image and of a find, and do not expect only names that start with `sentinel-1`.
+2. If `detector_tested` is `false`, write something like "Detector not tested on this satellite" beside it. Nobody has
+   measured yet how often it is right there.
+3. Do not build a download address from `image_id`. Only the IDs of Sentinel-1 images are known outside this backend.
+
+---
+
 ## What changed in 3.3.0
 
 People can now judge the possible slicks. A find that a person calls oil becomes an incident at once, so `/incidents`
@@ -123,6 +144,7 @@ Reading is open, except for the reviewers' notes. Two kinds of keys go into the 
 | :--- | :--- |
 | Admin key | `/admin/*` |
 | Reviewer key, one for each reviewer | `POST /candidates/{patch_id}/review` and `GET /candidates/{patch_id}/reviews` |
+| Satellite key, one for each satellite | `POST /images`. It belongs to the computer of the satellite's owner |
 
 | Answer | Meaning |
 | :--- | :--- |
@@ -185,7 +207,7 @@ the frontend can render navigation / confirm a route exists before calling it.
 {
   "status": "success",
   "project": "khudaferin",
-  "api_version": "3.3.0",
+  "api_version": "3.4.0",
   "documentation": "/docs",
   "openapi_spec": "/openapi.json",
   "routes": [ {"method": "GET", "path": "/api/v1/health", "methods": ["GET"]}, ... ]
@@ -200,7 +222,7 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
 {
   "server_status": "ONLINE",
   "project": "khudaferin",
-  "api_version": "3.3.0",
+  "api_version": "3.4.0",
   "region_coverage": "Caspian Sea Basin (EPSG:4326)",
   "storage_backend": "PostgreSQL",
   "active_models": {
@@ -210,6 +232,7 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
   },
   "database_counts": { /* same as /api/v1/stats */ },
   "images": {
+    "sentinel_1": "on",                               // on | off (then only images of other satellites come in)
     "last_stored": {"image_id": "...", "captured_at": "ISO", "stored_at": "ISO"},  // null before the first image
     "waiting": 0, "failed": 0,
     "units_this_month": 183.0, "units_limit": 9000,   // monthly quota of the image service
@@ -221,6 +244,7 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
     "waiting": 7,                                     // finds without an answer
     "oldest_waiting_at": "ISO"                        // when the one that waits longest was found. null if none waits
   },
+  "sending": { "status": "not_set_up" },              // ready | not_set_up (then no other satellite can send images)
   "background_scheduler": { "status": "active", "interval_seconds": 3600, "endpoint": "POST /api/v1/admin/refresh" }
 }
 ```
@@ -473,8 +497,8 @@ or was not checked yet, or could not be checked.
 ### 3.9 Radar images
 
 #### `GET /api/v1/images`
-**Purpose:** Sentinel-1 radar images of the watched part of the sea, newest first. Use it to show how fresh the
-data is. There are about three new images a day. The picture itself is not in the answer.
+**Purpose:** radar images of the watched part of the sea, newest first. Use it to show how fresh the
+data is. Sentinel-1 gives about three new images a day. The picture itself is not in the answer.
 
 **Query params (all optional):**
 - `status` of the download: `waiting`, `fetching`, `stored` or `failed`
@@ -492,8 +516,9 @@ data is. There are about three new images a day. The picture itself is not in th
     {
       "image_id": "S1A_IW_GRDH_1SDV_20250816T024319_...",
       "platform": "sentinel-1a",
+      "detector_tested": true,                 // false: nobody has measured how often the detector is right on this satellite
       "captured_at": "2025-08-16T02:43:19Z",   // when the satellite took it
-      "published_at": "2025-08-16T03:51:02Z",  // when it became available
+      "published_at": "2025-08-16T03:51:02Z",  // when it became available. For an image that was sent to us, when it came
       "stored_at": "2025-08-16T04:05:11Z",     // null until it is stored
       "status": "stored",                      // waiting | fetching | stored | failed
       "reason": null,                          // why the last attempt failed
@@ -597,6 +622,7 @@ Until there is such a screen, reviewers use `<base>/docs`, see step 8 of [`docs/
       "image_id": "S1A_IW_GRDH_1SDV_20250816T024319_...",
       "captured_at": "2025-08-16T02:43:19Z",   // when the satellite took the image
       "platform": "sentinel-1a",
+      "detector_tested": true,                 // as in 3.9
       "centre_lat": 41.81, "centre_lon": 51.08,
       "area_km2": 27.8, "length_km": 26.0, "contrast_db": 3.5, "wind_ms": 4.5, "score": 89,   // as in 3.9
       "state": "waiting",                      // waiting | oil | not_oil | unsure, the latest answer
@@ -612,7 +638,7 @@ Until there is such a screen, reviewers use `<base>/docs`, see step 8 of [`docs/
 {
   "status": "success",
   "candidate": { /* as in the list */ "outline": { "type": "MultiPolygon", "coordinates": [ ... ] } },
-  "nearby": [ { /* as in the list */ "distance_km": 21.4 } ]   // same pass of the satellite, within 50 km, nearest first
+  "nearby": [ { /* as in the list */ "distance_km": 21.4 } ]   // same pass of the same satellite, within 50 km, nearest first
 }
 ```
 
@@ -643,7 +669,7 @@ The answer shows the find, and the incident it belongs to now:
 | Code | Meaning |
 | :--- | :--- |
 | `404` | There is no such find or incident. A find without an answer is replaced when its image is looked through again: load the list again |
-| `409` | The incident is from another pass. Only pieces that the satellite saw within 10 minutes can be joined |
+| `409` | The incident is from another pass or another satellite. Only pieces that one satellite saw within 10 minutes can be joined |
 | `422` | The body is not right: a wrong or misspelled field, a note that is too long, or `incident_id` without `oil` |
 
 #### `GET /api/v1/candidates/{patch_id}/reviews` (reviewer key)
@@ -656,6 +682,30 @@ The answer shows the find, and the incident it belongs to now:
                  "incident_id": "SLICK-20250816-16", "reviewed_at": "ISO" } ]
 }
 ```
+
+---
+
+### 3.11 Satellites
+
+#### `GET /api/v1/satellites`
+**Purpose:** which satellites the images come from, and how the detector does on each. Each Sentinel-1 satellite is a
+row of its own. A satellite that is set up but has sent nothing yet is listed with 0 images.
+```jsonc
+{
+  "status": "success",
+  "count": 1,
+  "satellites": [
+    {
+      "platform": "sentinel-1a",
+      "detector_tested": true,                 // as in 3.9
+      "images": 40, "images_checked": 39,      // stored, and looked through
+      "last_image_at": "ISO",                  // when the newest one was taken. null without images
+      "finds": { "waiting": 5, "oil": 2, "not_oil": 11, "unsure": 1 }    // by the latest answer of a person
+    }
+  ]
+}
+```
+Two satellites can see the same slick on the same day. Those are two finds and, if people call both oil, two incidents.
 
 ---
 
@@ -713,11 +763,13 @@ GET  /api/v1/oil-gas/risk?country=&category=&limit=
 GET  /api/v1/stats
 GET  /api/v1/images?status=&result=&from=&to=&limit=
 GET  /api/v1/images/{image_id}               404 for an unknown image
+GET  /api/v1/satellites
 GET  /api/v1/candidates?state=&from=&to=&limit=
 GET  /api/v1/candidates/{patch_id}           404 for an unknown find
 GET  /api/v1/candidates/{patch_id}/image     404 for an unknown find
 GET  /api/v1/candidates/{patch_id}/reviews   401 without a reviewer key, 503 if none is set
 POST /api/v1/candidates/{patch_id}/review    401 without a reviewer key, 503 if none is set
+POST /api/v1/images                          401 without a satellite key, 503 if none is set
 GET  /api/v1/trends/sea-level
 GET  /api/v1/trends
 GET  /api/v1/anomalies?week=

@@ -15,6 +15,7 @@ import os
 import shutil
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Optional, Tuple
 
@@ -73,6 +74,12 @@ def _digests(path: Path) -> Tuple[str, str]:
 
 def checksum(path: Path) -> str:
     return _digests(path)[0]
+
+
+def image_key(path: Path, image_id: str, captured_at: datetime) -> str:
+    """Where an image on our grid is kept. With the checksum in the name, a second try is never in the way
+    of a first one that was saved but not noted in the database."""
+    return f"radar/{captured_at.astimezone(timezone.utc):%Y/%m}/{image_id}-{checksum(path)[:12]}.tif"
 
 
 def _is_missing(exc: ClientError) -> bool:
