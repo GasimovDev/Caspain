@@ -5,6 +5,31 @@ the shape of its answer.
 
 ---
 
+## What changed in 3.5.0
+
+The backend now also looks through colour photos (Sentinel-2) and daily maps of the water (Sentinel-3), and says which
+type of pollution a find probably is: oil, algae or muddy water. **Nothing was removed or renamed.**
+
+| Address | What is new |
+| :--- | :--- |
+| `/candidates`, `/candidates/{patch_id}` | New fields `source`, `likely_type`, `type_confidence` and `type_reasons`, see 3.10. `contrast_db` and `wind_ms` are `null` for finds from photos and maps |
+| `/images/{image_id}` | The same type fields in `possible_slicks`. It also answers for a photo or a map, by the `image_id` of a find. `/images` still lists only radar images |
+| `POST /candidates/{patch_id}/review` | Two new answers: `algae` and `muddy_water`. `not_oil` now means "none of the three" |
+| `/incidents` | `pollution_type` can also be `algal_bloom` and `river_sediment`. Their IDs start with `ALGAE-` and `MUD-` |
+| `/health` | New parts `photos` and `maps`, and `photo_detection` and `map_detection` in `active_models` |
+| `/stats` | New counts `colour_photos`, `daily_maps`, `candidates_algae` and `candidates_muddy_water` |
+| `/satellites` | Counts for the two new answers. It still lists only radar satellites |
+
+What the frontend needs to do:
+
+1. Show `likely_type` as a guess, for example "Probably algae (medium)", with the sentences of `type_reasons` below it.
+   Only after a person has answered is it an incident with a `pollution_type`.
+2. Show a find with the `likely_type` `unknown` as "Type not clear".
+3. Handle `null` in `contrast_db` and `wind_ms`.
+4. Do not treat every incident as oil: look at `pollution_type`.
+
+---
+
 ## What changed in 3.4.0
 
 The owner of another radar satellite can now send images to the backend. They go through the same search as those of
@@ -207,7 +232,7 @@ the frontend can render navigation / confirm a route exists before calling it.
 {
   "status": "success",
   "project": "khudaferin",
-  "api_version": "3.4.0",
+  "api_version": "3.5.0",
   "documentation": "/docs",
   "openapi_spec": "/openapi.json",
   "routes": [ {"method": "GET", "path": "/api/v1/health", "methods": ["GET"]}, ... ]
@@ -222,11 +247,13 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
 {
   "server_status": "ONLINE",
   "project": "khudaferin",
-  "api_version": "3.4.0",
+  "api_version": "3.5.0",
   "region_coverage": "Caspian Sea Basin (EPSG:4326)",
   "storage_backend": "PostgreSQL",
   "active_models": {
-    "slick_detection": "dark-patch-3",               // name and version of the method
+    "slick_detection": "dark-patch-3",               // name and version of the method for radar images
+    "photo_detection": "photo-net-1",                // the trained network for photos, or not_available
+    "map_detection": "colour-map-1",                 // the method for daily maps, or not_available
     "drift_forecast": "not_available",
     "cleanup_priority": "not_available"
   },
@@ -239,6 +266,12 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
     "last_search_at": "ISO",                          // null before the first search
     "last_error": {"message": "...", "at": "ISO"}     // latest problem, also after it is solved. null if none
   },
+  "photos": {                                         // colour photos
+    "status": "on",                                   // on | off
+    "last_captured_at": "ISO",                        // when the newest one was taken. null before the first
+    "waiting": 0, "failed": 0
+  },
+  "maps": { "status": "on", "last_captured_at": "ISO", "waiting": 0, "failed": 0 },     // daily maps, the same fields
   "reviewing": {
     "status": "ready",                                // ready | not_set_up (then nobody can answer)
     "waiting": 7,                                     // finds without an answer
@@ -254,11 +287,11 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
 ### 3.2 Pollution incidents
 
 #### `GET /api/v1/incidents`
-**Purpose:** Table of the confirmed slicks, by priority and then the newest first. A possible slick is in it only
-after a person has called it oil.
+**Purpose:** Table of the confirmed pollution, by priority and then the newest first. A find is in it only after a
+person has called it oil, algae or muddy water.
 **Query params (all optional):**
 - `status` — `active`, `past` or `withdrawn`. Withdrawn incidents are listed only when you ask for them.
-- `type` — exact match on `pollution_type` (e.g. `oil_hydrocarbon`, `river_sediment`)
+- `type` — exact match on `pollution_type`: `oil_hydrocarbon`, `algal_bloom` or `river_sediment`
 - `min_priority` / `max_priority` — numeric `priority_score` bounds. An incident without a priority counts as 0 here
 - `limit` — default 100, max 1000
 
@@ -278,17 +311,17 @@ for now.
 
 ```jsonc
 {
-  "incident_id": "SLICK-20261228-17", // the day of the radar image and the number of the first find
+  "incident_id": "SLICK-20261228-17", // the day of the image and the number of the first find. ALGAE-... or MUD-... for those types
   "status": "active",                 // active | past | withdrawn, see below
-  "image_id": "S1A_IW_GRDH_1SDV_...", // the radar image of the largest piece
+  "image_id": "S1A_IW_GRDH_1SDV_...", // the image, photo or map of the largest piece
   "detected_at": "2026-...",          // when that image was taken
-  "confirmed_by": "reviewer-1",       // the work name in the latest answer "oil"
+  "confirmed_by": "reviewer-1",       // the work name in the latest answer
   "confirmed_at": "2026-...",
   "location_name": "40.38 N, 50.05 E",
   "coordinates_lat": 40.38,           // WGS84, the centre of the largest piece
   "coordinates_lon": 50.05,
-  "pollution_type": "oil_hydrocarbon",
-  "size_km2": 18.5,                   // all pieces together
+  "pollution_type": "oil_hydrocarbon", // oil_hydrocarbon | algal_bloom | river_sediment
+  "size_km2": 18.5,                   // all pieces together. If several satellites saw it, those of the one that saw most
 
   // not measured yet
   "toxicity_score": 1.0,             // 0..1
@@ -404,11 +437,11 @@ positions are approximate and not yet checked against an official source.
   "stats": {
     "incidents":0,"forecast_frames":0,"anomaly_masks":0,"risk_scores":0,
     "energy_impacts":0,"infrastructure_assets":21,"heatmap_cells":0,
-    "radar_images":0,
-    "images_checked":0,"checks_waiting":0,"checks_failed":0,  // the search for possible slicks
-    "possible_slicks":0,                                      // dark patches in all checked images
-    "candidates_waiting":0,                                   // those that nobody has judged yet
-    "candidates_oil":0,"candidates_not_oil":0,"candidates_unsure":0,  // by the latest answer
+    "radar_images":0,"colour_photos":0,"daily_maps":0,
+    "images_checked":0,"checks_waiting":0,"checks_failed":0,  // the search for possible slicks in radar images
+    "possible_slicks":0,                                      // dark patches in all checked radar images
+    "candidates_waiting":0,                                   // finds of all sources that nobody has judged yet
+    "candidates_oil":0,"candidates_algae":0,"candidates_muddy_water":0,"candidates_not_oil":0,"candidates_unsure":0,  // by the latest answer
     "answered_by_two":0,"two_agree":0,                        // judged by two people or more, and how often they agree
     "weather_records":6,"max_priority_score":0,
     "incidents_by_type": {},
@@ -562,7 +595,8 @@ Thin oil, oil under 1 km², wider than 6 km, close to the shore, or in very calm
 does not mean that the sea is clean.
 
 #### `GET /api/v1/images/{image_id}`
-**Purpose:** one image and the possible slicks in it, or `404`.
+**Purpose:** one image and the finds in it, or `404`. It also answers for a photo (`S2...`) or a daily map (`S3-<day>`)
+that a find comes from. For those, `check.left_out` has the share under `clouds` or `clouds_or_shore`, and the wind is `null`.
 ```jsonc
 {
   "status": "success",
@@ -577,8 +611,9 @@ does not mean that the sea is clean.
       "contrast_db": 3.5,                      // how much darker than the sea around it
       "wind_ms": 4.5,                          // wind there at that hour
       "score": 89,                             // 0..100, for sorting. It is not a chance of being oil
-      "state": "waiting",                      // waiting | oil | not_oil | unsure, the latest answer of a person
-      "incident_id": null                      // set when the state is "oil"
+      "likely_type": "oil", "type_confidence": "low", "type_reasons": [ "..." ],   // see 3.10
+      "state": "waiting",                      // the latest answer of a person, see 3.10
+      "incident_id": null                      // set when the state is oil, algae or muddy_water
     }
   ]
 }
@@ -588,9 +623,23 @@ does not mean that the sea is clean.
 
 ### 3.10 Finds that people judge
 
-A find is a possible slick of 3.9 with its picture. `patch_id` is its number, in both places. Until a person has
-answered, please do not call it oil. After that, "confirmed" means that a person judged the radar image. Nobody has
-taken a sample of the water, so please write "Confirmed on radar" and not "Proven".
+A find is a place in a radar image, a colour photo or a daily map that could be pollution, with its picture. `patch_id`
+is its number, also in 3.9. Until a person has answered, please do not call it oil. After that, "confirmed" means that a
+person judged the image. Nobody has taken a sample of the water, so please write "Confirmed on satellite images" and not
+"Proven".
+
+**The likely type.** For each find the backend compares what radar, the closest colour photo and the daily map show at
+the same place within 24 hours:
+
+| Field | Values |
+| :--- | :--- |
+| `source` | What found it: `radar` (a dark, smooth place), `photo` (a trained network saw oil or algae) or `map` (far more chlorophyll or mud than is normal there in that month) |
+| `likely_type` | `oil`, `algae`, `muddy_water`, or `unknown` when the sources do not agree |
+| `type_confidence` | `high`: two sources agree. `medium`: one source shows the type itself. `low`: only radar, which cannot tell oil from calm water. `null` if the type is `unknown` |
+| `type_reasons` | One to four English sentences, ready to show. With algae they also give the temperature of the water |
+
+The type can change during a day, because the photo and the map come hours after the radar image. It stays as it is once
+a person has answered. Satellites cannot tell industrial waste water from other coloured water, so there is no such type.
 
 A screen for reviewers needs these calls, in this order:
 
@@ -607,7 +656,7 @@ Until there is such a screen, reviewers use `<base>/docs`, see step 8 of [`docs/
 **Purpose:** the finds that wait for an answer. The newest image comes first, and in it the highest score.
 
 **Query params (all optional):**
-- `state`: `waiting` (default), `oil`, `not_oil`, `unsure` or `all`
+- `state`: `waiting` (default), `oil`, `algae`, `muddy_water`, `not_oil`, `unsure` or `all`
 - `from`, `to`: limits for `captured_at`, as in `/images`
 - `limit`: default 100, max 1000
 
@@ -624,9 +673,14 @@ Until there is such a screen, reviewers use `<base>/docs`, see step 8 of [`docs/
       "platform": "sentinel-1a",
       "detector_tested": true,                 // as in 3.9
       "centre_lat": 41.81, "centre_lon": 51.08,
-      "area_km2": 27.8, "length_km": 26.0, "contrast_db": 3.5, "wind_ms": 4.5, "score": 89,   // as in 3.9
-      "state": "waiting",                      // waiting | oil | not_oil | unsure, the latest answer
-      "incident_id": null                      // set when the state is "oil"
+      "area_km2": 27.8, "length_km": 26.0, "contrast_db": 3.5, "wind_ms": 4.5, "score": 89,   // as in 3.9. Only radar has contrast_db and wind_ms
+      "source": "radar",                       // radar | photo | map
+      "likely_type": "oil",                    // oil | algae | muddy_water | unknown
+      "type_confidence": "high",               // high | medium | low, null if unknown
+      "type_reasons": [ "Radar shows a dark, smooth place. Oil does that, but calm water and algae can too.",
+                        "The colour photo of 16 August, 07:26 UTC shows oil on 82% of this place." ],
+      "state": "waiting",                      // waiting | oil | algae | muddy_water | not_oil | unsure, the latest answer
+      "incident_id": null                      // set when the state is oil, algae or muddy_water
     }
   ]
 }
@@ -643,8 +697,8 @@ Until there is such a screen, reviewers use `<base>/docs`, see step 8 of [`docs/
 ```
 
 #### `GET /api/v1/candidates/{patch_id}/image`
-**Purpose:** a PNG with the radar image around the find on the left, and the same with its outline in red on the right.
-Other finds are blue, places without data are dark grey, and the yellow bar is 10 km long. Use it directly in an
+**Purpose:** a PNG with the radar image, photo or map around the find on the left, and the same with its outline in red on
+the right. In a map, dark blue is little and yellow is much chlorophyll or mud. Other finds are blue, places without data are dark grey, and the yellow bar is 10 km long. Use it directly in an
 `<img>`. It never changes, so the browser may keep it.
 
 #### `POST /api/v1/candidates/{patch_id}/review` (reviewer key)
@@ -652,14 +706,16 @@ Other finds are blue, places without data are dark grey, and the yellow bar is 1
 **Body:**
 ```jsonc
 {
-  "answer": "oil",                       // oil | not_oil | unsure
+  "answer": "oil",                       // oil | algae | muddy_water | not_oil | unsure
   "note": "Starts at a platform",        // optional, up to 1,000 characters. Only reviewers can read it
-  "incident_id": "SLICK-20250816-16"     // optional, only with "oil": this find is another piece of that incident
+  "incident_id": "SLICK-20250816-16"     // optional, not with not_oil or unsure: this find is another piece of that incident
 }
 ```
-- `oil` makes an incident, or adds the find to the one in `incident_id`. If the find was in an incident before, it goes
-  back to that one. To take it out into one of its own, name `SLICK-<day of the image>-<patch_id>`, such as `SLICK-20250816-17`.
-- `not_oil` and `unsure` take the find out of its incident. An incident without any piece becomes `withdrawn`.
+- `oil`, `algae` and `muddy_water` make an incident of that type, or add the find to the one in `incident_id`. If the find
+  was in an incident of this type before, it goes back to that one. If another satellite saw the same place within 24 hours
+  and that is an incident of this type, it joins it. To take it out into one of its own, name
+  `SLICK-<day of the image>-<patch_id>`, such as `SLICK-20250816-17`, with `ALGAE` or `MUD` for the other types.
+- `not_oil` means that it is none of the three. `not_oil` and `unsure` take the find out of its incident. An incident without any piece becomes `withdrawn`.
 
 The answer shows the find, and the incident it belongs to now:
 ```jsonc
@@ -669,8 +725,8 @@ The answer shows the find, and the incident it belongs to now:
 | Code | Meaning |
 | :--- | :--- |
 | `404` | There is no such find or incident. A find without an answer is replaced when its image is looked through again: load the list again |
-| `409` | The incident is from another pass or another satellite. Only pieces that one satellite saw within 10 minutes can be joined |
-| `422` | The body is not right: a wrong or misspelled field, a note that is too long, or `incident_id` without `oil` |
+| `409` | The incident has another type, or was seen at another time or place. `detail` says which |
+| `422` | The body is not right: a wrong or misspelled field, a note that is too long, or `incident_id` with `not_oil` or `unsure` |
 
 #### `GET /api/v1/candidates/{patch_id}/reviews` (reviewer key)
 **Purpose:** every answer about a find, the latest first.
@@ -688,7 +744,7 @@ The answer shows the find, and the incident it belongs to now:
 ### 3.11 Satellites
 
 #### `GET /api/v1/satellites`
-**Purpose:** which satellites the images come from, and how the detector does on each. Each Sentinel-1 satellite is a
+**Purpose:** which radar satellites the images come from, and how the detector does on each. Each Sentinel-1 satellite is a
 row of its own. A satellite that is set up but has sent nothing yet is listed with 0 images.
 ```jsonc
 {
@@ -700,12 +756,13 @@ row of its own. A satellite that is set up but has sent nothing yet is listed wi
       "detector_tested": true,                 // as in 3.9
       "images": 40, "images_checked": 39,      // stored, and looked through
       "last_image_at": "ISO",                  // when the newest one was taken. null without images
-      "finds": { "waiting": 5, "oil": 2, "not_oil": 11, "unsure": 1 }    // by the latest answer of a person
+      "finds": { "waiting": 5, "oil": 2, "algae": 1, "muddy_water": 0, "not_oil": 11, "unsure": 1 }    // by the latest answer
     }
   ]
 }
 ```
-Two satellites can see the same slick on the same day. Those are two finds and, if people call both oil, two incidents.
+Two satellites can see the same slick on the same day. Those are two finds. If people call both oil, they become one
+incident as long as they touch and lie within 24 hours, and two otherwise.
 
 ---
 
@@ -717,8 +774,8 @@ Two satellites can see the same slick on the same day. Those are two finds and, 
 2. **Map layers recommended:**
    - Incident markers ← `/api/v1/incidents`. Their outlines ← `pieces[].outline` in `/incidents/{id}`
    - Asset icons ← `/api/v1/assets`
-   - Possible slicks ← `possible_slicks[].outline` in `/images/{image_id}`. Draw them unlike confirmed incidents, and
-     leave out those with the `state` `not_oil`.
+   - Possible slicks ← `possible_slicks[].outline` in `/images/{image_id}`. Draw them unlike confirmed incidents, with a
+     colour for each `likely_type`, and leave out those with the `state` `not_oil`.
    - "Last satellite image" badge ← `images.last_stored.captured_at` in `/health`
    - Drift animation, regional heat overlay and weekly anomalies: hide them or show the `reason` for now
 3. **Live-ish dashboards:**

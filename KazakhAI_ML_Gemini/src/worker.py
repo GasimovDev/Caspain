@@ -55,7 +55,7 @@ REFUSED_WAITS = 3 * PAUSE
 NOTE_PAUSES = (5, 15, 40)
 # Photos and maps appear within a day. Those of the days before are looked for again, in case something was away.
 LOOK_BACK = timedelta(days=3)
-# Copernicus gives 10,000 processing units a month for free.
+# Copernicus gives at least 10,000 processing units a month for free.
 MONTHLY_UNITS = 9000
 
 

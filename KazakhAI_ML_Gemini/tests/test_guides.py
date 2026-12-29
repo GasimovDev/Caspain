@@ -26,8 +26,8 @@ def test_every_setting_is_in_the_guides():
     root = REPO / "KazakhAI_ML_Gemini"
     code = "".join(p.read_text(encoding="utf-8") for d in ("api", "src", "run.py")
                    for p in ([root / d] if d.endswith(".py") else (root / d).rglob("*.py")))
-    settings = set(re.findall(r'environ(?:\.get\(|\[)"([A-Z_]+)"', code))
-    assert {"DATABASE_URL", "BUCKET", "CDSE_CLIENT_SECRET"} <= settings
+    settings = set(re.findall(r'(?:environ(?:\.get\(|\[)|_switch\()"([A-Z_0-9]+)"', code))
+    assert {"DATABASE_URL", "BUCKET", "CDSE_CLIENT_SECRET", "SENTINEL_1", "PHOTOS", "MAPS"} <= settings
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     hosting = (REPO / "docs" / "deploy-railway.md").read_text(encoding="utf-8")
     assert [s for s in sorted(settings) if f"`{s}`" not in readme] == []

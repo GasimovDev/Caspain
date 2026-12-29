@@ -1,0 +1,68 @@
+# How the AI was trained
+
+These scripts made three files of the server, in [`src/detection/`](../KazakhAI_ML_Gemini/src/detection): the network for
+colour photos, the network for radar images, and `normal_maps.tif`, which says how much chlorophyll and mud is normal in each month.
+The server does not need this folder. It is here so that everything can be checked and made again.
+
+The results are in [the plan of the AI](../docs/superpowers/plans/2026-12-29-pollution-ai.md#result).
+
+## Rules
+
+- **Learn, tune, exam.** Every image belongs to one of three lists. The network learns from `learn`, settings are chosen on
+  `tune`, and `exam` is looked at once, at the end. Images of the same place are always in the same list.
+- **A network is only used if it wins.** The one for radar has to beat the fixed rules of the detector on the exam list.
+- **Images of the Caspian count most.** Public images come from other seas. So 100 windows of the Caspian were chosen and
+  outlined by hand for this project. Until people of the team have checked them, they are the judgement of one AI.
+
+## What is here
+
+| File | What it does |
+| :--- | :--- |
+| `fetch_radar.py` | Downloads the labelled radar images (87 GB) and keeps them at 40 m (2.5 GB) |
+| `split.py` | Deals the radar images out to the lists, into `sets/radar.csv` |
+| `fetch_photos.py` | Downloads the bands of the labelled photos from the archive of Sentinel-2 |
+| `caspian/choose.py` | Chooses the 100 windows of the Caspian and downloads them, into `caspian/windows.csv` |
+| `caspian/labels.py` | Writes our outlines of these windows, into `caspian/masks/` and `caspian/labels.csv` |
+| `photos/train.py`, `photos/score.py` | Train the network for photos, and show how good it is |
+| `radar/train.py`, `radar/compare.py` | Train the network for radar images, and compare it with the fixed rules |
+| `maps/history.py`, `maps/normal.py` | Download the daily maps of two years, and work out what is normal |
+| `export.py` | Turns a trained network into the file that the server uses |
+
+## Make them again
+
+You need Python 3.11, about 12 GB of disk, 8 GB of memory and a day, mostly for the downloads. A graphics card is not needed.
+
+```bash
+pip install -r requirements.txt
+D=data                                                # a folder outside of the repo
+
+python fetch_photos.py $D/mados                       # about an hour
+python caspian/choose.py $D/caspian                   # about an hour
+python photos/train.py $D/mados $D/caspian $D/photo.pt 40
+python photos/score.py $D/mados $D/caspian $D/photo.pt tune
+
+for kind in oil lookalike plain; do python fetch_radar.py $kind $D/radar; done      # two hours or more
+python split.py $D/radar
+python radar/train.py $D/radar $D/masks $D/radar.pt 60       # masks: the folder Mask_oil from the same record as the oil images
+
+python maps/history.py $D/maps                        # about 80 units of Copernicus, needs its login
+python maps/normal.py $D/maps
+
+python export.py photo $D/photo.pt photo.onnx photo-net-2 oil_from=0.7 algae_from=0.7
+```
+
+Give a new network a new name, and put its checksum into `CHECKSUMS` in
+[`network.py`](../KazakhAI_ML_Gemini/src/detection/network.py). A server never uses a file with another checksum.
+Two trainings never give the same file, because the order of the calculations changes.
+
+## Whose images these are
+
+All are published under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). We changed them: they were shrunk, and the
+labels were put together into fewer kinds.
+
+- **MADOS**, [zenodo.org/records/10664073](https://zenodo.org/records/10664073): 174 scenes of Sentinel-2 with oil, algae, mud,
+  ships and more. K. Kikaki, I. Kakogeorgiou, I. Hoteit, K. Karantzalos.
+- **Radar images with oil**, [zenodo.org/records/8346860](https://zenodo.org/records/8346860), and **look-alikes and plain sea**,
+  [zenodo.org/records/8253899](https://zenodo.org/records/8253899): R. Trujillo-Acatitla, J. Tuxpan-Vargas, C. Ovando-Vázquez,
+  E. Monterrubio-Martínez.
+- **Windows of the Caspian and daily maps**: contain modified Copernicus Sentinel data of 2025 and 2026.
