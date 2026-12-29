@@ -3,3 +3,5 @@ pytest>=8.0
 httpx>=0.24.0
 # A local stand-in for the storage bucket.
 moto[s3,server]>=5.0
+# Builds the tiny networks that the tests run.
+onnx>=1.17
