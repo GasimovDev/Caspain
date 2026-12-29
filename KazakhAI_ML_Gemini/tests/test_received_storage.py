@@ -19,7 +19,8 @@ FILE = SavedFile("radar/2026/12/K.tif", "cd" * 32, 11_000_000)
 
 def received(name="K", platform="kazsar-1", captured=NOW - 3 * HOUR, noise_db=None):
     return {"image_id": name, "platform": platform, "captured_at": captured, "footprint": FOOTPRINT,
-            "sea_area_km2": 10_557.5, "valid_share": 0.998, "noise_db": noise_db, "original_sha256": "ef" * 32}
+            "sea_area_km2": 10_557.5, "valid_share": 0.998, "noise_db": noise_db, "sea_db": -14.2,
+            "original_sha256": "ef" * 32}
 
 def test_a_received_image_waits_for_its_check(db):
     assert db.add_received(received(noise_db=-22.5), FILE, NOW) is True
@@ -101,7 +102,7 @@ def test_a_database_of_the_version_before_keeps_everything(database_url, monkeyp
     assert db.migrate() == ["004_satellites.sql"]
     assert (db._all("SELECT * FROM incidents"), db._all("SELECT * FROM reviews"), db._all("SELECT * FROM patches")) == before
     image = db.image("A")
-    assert (image["noise_db"], image["original_sha256"], image["platform"]) == (None, None, "sentinel-1a")
+    assert (image["noise_db"], image["sea_db"], image["original_sha256"], image["platform"]) == (None, None, None, "sentinel-1a")
     assert db.worker_status()["last_loop_at"] == NOW and db.worker_status()["sentinel_1"] is True
     assert db.incident_by_id(name)["status"] in ("active", "past")
     db.close()

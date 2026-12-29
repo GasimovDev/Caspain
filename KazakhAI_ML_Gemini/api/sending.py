@@ -66,8 +66,9 @@ RESPONSES: Dict[Any, Dict[str, Any]] = {
     408: {"description": "The upload took too long."},
     413: {"description": "The file is too large."},
     422: {"description": "The image or the call cannot be used. `detail` is a sentence that says what to change."},
+    500: {"description": "Something went wrong on the server. Its log has the details."},
     503: {"description": "Another image is being taken in (try again after `Retry-After` seconds), or sending images is "
-                         "not set up on this server."},
+                         "not set up on this server, or it has no room for the file."},
 }
 
 # Converting an image needs a good part of the memory of a small server.
@@ -146,7 +147,7 @@ def _check_announced(headers: Mapping[str, str]) -> None:
         raise _too_large()
 
 
-def _no_storage(exc: files.FileError) -> HTTPException:
+def _no_storage(exc: Exception) -> HTTPException:
     logger.error(f"An image was refused. {exc}")
     return HTTPException(status_code=503, detail="This server cannot store images right now.")
 
@@ -183,7 +184,7 @@ def _convert_and_store(sent: Path, sha256: str, satellite: str, told: Dict[str, 
     is_new = db.add_received({
         "image_id": image_id, "platform": satellite, "captured_at": told["captured_at"], "noise_db": told["noise_db"],
         "original_sha256": sha256, "footprint": placed.footprint, "sea_area_km2": placed.sea_area_km2,
-        "valid_share": placed.valid_share}, saved, datetime.now(timezone.utc))
+        "valid_share": placed.valid_share, "sea_db": placed.sea_db}, saved, datetime.now(timezone.utc))
     return image_id, is_new
 
 
@@ -217,8 +218,14 @@ async def receive(request: Request, satellite: str, db: Database) -> Tuple[str, 
     except ReceivedError as exc:
         logger.info(f"An image of {satellite} was refused. {exc}")
         raise _wrong(str(exc)) from None
-    except files.FileError as exc:
+    except (files.FileError, OSError) as exc:       # an OSError is most likely a full disk
         raise _no_storage(exc) from None
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception(f"An image of {satellite} could not be taken in.")
+        raise HTTPException(status_code=500, detail="Something went wrong on this server, and the image was not stored. "
+                                                    "Its log has the details.") from None
     finally:
         _one_at_a_time.release()
     logger.info(f"{image_id} {'stored' if is_new else 'was here already'}. {size / 1e6:.1f} MB were sent.")

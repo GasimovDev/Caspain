@@ -22,6 +22,7 @@ An image also has to
   file with a phase (SLC) is refused.
 - have pixels of **100 m or smaller**. Smaller than 20 m does not help, see [Make a file smaller](#make-a-file-smaller).
 - be **calibrated**, or come with its calibration number.
+- not show more than about 300 km by 300 km of the watched sea at once. Cut a larger one into parts.
 - show at least 25 km² of the sea that the backend watches: the Kazakh part of the Caspian and the route from Kuryk to
   Baku. The exact outline is in [`watch_area.geojson`](../KazakhAI_ML_Gemini/src/area/watch_area.geojson). GitHub shows
   it on a map.
@@ -35,8 +36,8 @@ The person who runs the backend does this once for each satellite. On Railway:
    bucket, then **Credentials**, then **Add to Service**, and pick `api`. Do not choose read-only access.
 2. Choose a name for the satellite, such as `kazsar-1`. It has 1 to 30 English letters, digits, `-` or `_`, does not
    start with `sentinel-1`, and everybody sees it in the results.
-3. Make a key with a password manager: at least 20 English letters and digits, and not a key that is already used for
-   something else.
+3. Make a key with a password manager: at least 20 English letters and digits, without a comma, and not a key that is
+   already used for something else.
 4. Add the variable `SATELLITE_KEYS` with the name, a colon and the key. Two satellites are separated by a comma:
 
    ```
@@ -44,7 +45,8 @@ The person who runs the backend does this once for each satellite. On Railway:
    ```
 
 5. Press **Deploy**. After about a minute, `sending.status` in `https://<address>/api/v1/health` is `ready`. If it is
-   `not_set_up`, the log of `api` says what is wrong.
+   `not_set_up`, the log of `api` says what is wrong. One wrong entry stops the sending of all satellites, so look at this
+   after every change.
 6. Give the key to the people who send the images, in a private way.
 
 On another server or on your own computer, set the same variable and start the API again. The [README](../README.md)
@@ -87,7 +89,7 @@ def send(path, address, key, **told):
         if answer.status_code == 503 and "Retry-After" in answer.headers:
             time.sleep(int(answer.headers["Retry-After"]))
             continue
-        return answer.status_code, answer.json()
+        return answer.status_code, answer.text
 
 print(send("image.tif", "https://<address>", "<your key>",
            captured_at="2026-12-28T02:43:53Z", polarisation="VV", values="amplitude", factor=1.23e-6))
@@ -101,19 +103,30 @@ The answer comes when the file is on the server and the image is on our map, usu
 | :--- | :--- | :--- |
 | `201` | The image is stored. `image.image_id` is its ID, and `image.valid_share` says how much of the watched sea it shows (1 is all) | Nothing |
 | `200` | We have this image already | Nothing |
+| `405` | The call was not a `POST` | With curl, do not forget `-X POST` |
 | `400`, `408` | The upload broke off, or took longer than 5 minutes | Send it again, and make the file smaller if it happens again |
 | `401` | The key is wrong | Check the header `X-API-Key` |
 | `413` | The file is larger than 1 GB | [Make it smaller](#make-a-file-smaller) |
 | `422` | Something is wrong with the image or the call. `detail` says what in one sentence | See [What the sentences mean](#what-the-sentences-mean) |
+| `500` | Something went wrong on the server, and the image was not stored | Tell the person who runs the backend. The log of `api` has the details |
 | `503` with `Retry-After` | Another image is coming in. The server takes one at a time | Try again after that many seconds |
-| `503` without it | Sending is not set up, or the server cannot store files | Tell the person who runs the backend. The log of `api` says why |
+| `503` without it | Sending is not set up, or the server has no storage or no room for the file | Tell the person who runs the backend. The log of `api` says why |
+
+**With your first image, look at `sea_brightness_db` in the answer.** It is the middle brightness of the sea that we read
+from your file. It should be close to what your own software shows for open water. With the usual radars that is
+between about -25 and 0 dB. If it is not, `values` or `factor` is wrong, see [below](#is-it-right).
 
 The search for oil starts a minute or two later. If the wind for that hour is not published yet, it waits for it, which
 takes a few hours at most. Then look at
 
-- `https://<address>/api/v1/images/<image_id>` for the result: `check.result`, and how much of the sea could be judged
-- `https://<address>/api/v1/candidates` for all finds that wait for a person, yours and those of Sentinel-1
+- `https://<address>/api/v1/images/<image_id>` for the result: `check.result`, how much of the sea could be judged, and
+  the finds in this image
+- `https://<address>/api/v1/candidates` for the finds that wait for a person, yours and those of Sentinel-1. It shows 100,
+  those of the newest images first. Add `?limit=1000` for more
 - `https://<address>/api/v1/satellites` for the numbers of each satellite
+
+If `check.state` is `failed`, `check.reason` says why. Sending the image again does not start a new search. The person who
+runs the backend can do that with [step 7 of the hosting guide](deploy-railway.md#7-fetch-a-past-period).
 
 What people then do with a find is in [step 8 of the hosting guide](deploy-railway.md#8-let-people-judge-the-finds).
 
@@ -142,10 +155,21 @@ brightness *sigma nought* (σ⁰). Take the line that looks like it. K is the nu
 | The numbers are amplitudes | `values=amplitude` |
 | `iceye:calibration_factor`: 1.2292149406565168e-06, for the formula 10 · log₁₀(K · number²) | `factor=1.2292149406565168e-06` |
 
-We tested the backend with this image. It is a good first try for you too, before you use your own.
+We tested the backend with this image: `sea_brightness_db` is -2.4, and there is one find of 1.15 km². It is a good first
+try for you too, before you use your own.
 
-**Is the factor right?** If it is far off, the backend refuses the image, because no sea is that bright or that dark. A
-smaller mistake does no harm: the detector compares each place with the sea around it.
+### Is it right?
+
+Look at `sea_brightness_db` in the answer.
+
+- A wrong `factor` makes the whole image brighter or darker. The detector compares each place with the sea around it, so a
+  small mistake does little harm. If the sea is below -45 or above 5 dB, the image is refused.
+- **A wrong `values` is worse, and the backend cannot always see it.** `power` instead of `amplitude` halves every
+  difference in dB, and the other way round doubles it. Finds are then lost or invented, and look normal. The ICEYE image
+  sent as `power` has a sea of -31.3 dB and five wrong finds.
+- Scale and offset values that are only written in the tags of the GeoTIFF are not read. Put them into `factor`.
+- The empty part of an image should be marked as "no data". If it is not, 0 and negative numbers count as empty, and in
+  `db` also everything below -100.
 
 ## Make a file smaller
 
@@ -180,9 +204,11 @@ On Railway's 30-day trial, a service has only 1 GB of room for files. Keep your 
 | "The tiles inside the file are too large ..." | Rewrite the file with the command from [Make a file smaller](#make-a-file-smaller) |
 | "The pixels are larger than 100 m ..." | Send the image with finer pixels |
 | "The file does not say where it lies on Earth ..." | Export it with its map projection or its ground control points |
+| "The ground control points do not fit together ..." | One point is wrong, or there are too few of them for a large image. Export it with a map projection, or with more points |
+| "The image shows too much of the sea at once ..." | Cut it into parts, for example with `gdal_translate -srcwin` |
 | "The place of the image on Earth cannot be worked out ..." | The projection or the control points in the file are wrong |
 | "The image shows less than 25 km2 of the watched sea ..." | The sentence gives the middle of your image. If that is not where it should be, its position is wrong |
-| "The image has no data over the watched sea" | The image covers the area, but it is empty there |
+| "The image has no data over the watched sea", "The image has data for less than 25 km2 ..." | The image covers the area, but it is empty there, or almost |
 | "The numbers do not look calibrated ..." | Check `values` and `factor`, see [above](#find-values-and-factor) |
 
 ## Change or remove a satellite
@@ -193,8 +219,8 @@ On Railway's 30-day trial, a service has only 1 GB of room for files. Keep your 
   looks through the images that you send. Take the setting out again, and Sentinel-1 comes back.
 
 If you send a corrected file or correct a parameter, the image comes in a second time, and its finds are listed twice.
-There is no address to remove an image. If one came in with a wrong time, ask the person who has access to the
-database.
+Ask the person who runs the backend to take the wrong one out, as described in
+[step 9 of the hosting guide](deploy-railway.md#9-let-another-satellite-send-its-images).
 
 ## How far to trust the finds
 

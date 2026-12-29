@@ -530,7 +530,7 @@ def test_stop_signal_ends_a_running_download_at_once(db, database_url, tmp_path)
 def received(db, name="K", captured=START - 5 * HOUR):
     assert db.add_received(
         {"image_id": name, "platform": "kazsar-1", "captured_at": captured, "footprint": {}, "sea_area_km2": 900.0,
-         "valid_share": 1.0, "noise_db": None, "original_sha256": "ef" * 32}, SavedFile(f"radar/{name}.tif", "cd" * 32, 9), START)
+         "valid_share": 1.0, "noise_db": None, "sea_db": -14.2, "original_sha256": "ef" * 32}, SavedFile(f"radar/{name}.tif", "cd" * 32, 9), START)
 
 @pytest.mark.parametrize("text", ["off", " OFF "])
 def test_without_sentinel_1_only_received_images_are_checked(world, db, monkeypatch, text):

@@ -86,6 +86,22 @@ def test_the_call_in_the_guide_for_owners_works(client, tmp_path, monkeypatch):
     answer = client.post(address, content=(tmp_path / "image.tif").read_bytes(), headers={"X-API-Key": key})
     assert answer.status_code == 201, answer.text
 
+def test_an_image_can_be_taken_out_as_the_hosting_guide_says(db):
+    import psycopg
+    from test_received_storage import FILE, NOW, outcome, received, say, slick
+    (commands,) = re.findall(r"```sql\n(.+?)```", (REPO / "docs" / "deploy-railway.md").read_text(encoding="utf-8"), re.S)
+    def take_out(name):
+        db._run(commands.replace("<image_id>", name).replace("BEGIN;", "").replace("COMMIT;", ""))
+    for name in ("WRONG", "ANSWERED", "RIGHT"):
+        db.add_received(received(name), FILE, NOW)
+        db.check_done(db.claim_check(NOW), outcome(slick(), slick()), NOW)
+    take_out("WRONG")
+    assert db.image("WRONG") is None and db.count_images() == {"stored": 2} and len(db.candidates()) == 4
+    say(db, db.patches_of("ANSWERED")[0]["patch_id"], "unsure")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        take_out("ANSWERED")
+    assert len(db.patches_of("ANSWERED")) == 2 and db.count_images() == {"stored": 2}
+
 def test_example_keys_of_the_guide_for_owners_do_not_open_sending(monkeypatch):
     from api.auth import sending_problem
     (example,) = [line.strip() for line in owners_guide().splitlines() if line.strip().startswith("kazsar-1:")]

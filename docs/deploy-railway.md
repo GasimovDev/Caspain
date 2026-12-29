@@ -199,6 +199,22 @@ explains everything for them. On Railway it takes two things:
 
 To work without Sentinel-1, set `SENTINEL_1` to `off` in the service `worker`.
 
+**How to take an image out that was sent with a mistake**
+
+This works as long as nobody has answered about its finds. Open the database with `railway connect Postgres` (it needs the
+Railway CLI of step 7 and the program `psql` on your computer), put the ID of the image in all three lines, and run:
+
+```sql
+BEGIN;
+DELETE FROM patches WHERE image_id = '<image_id>';
+DELETE FROM image_checks WHERE image_id = '<image_id>';
+DELETE FROM images WHERE image_id = '<image_id>';
+COMMIT;
+```
+
+If somebody has answered, the database refuses it and changes nothing. Then answer `not_oil` to its finds instead, so
+that none of them counts.
+
 ## What it costs
 
 - Copernicus is free up to 10,000 processing units a month. The worker stops at 9,000 and goes on the next month.

@@ -302,12 +302,15 @@ def get_image(image_id: str) -> Dict[str, Any]:
 async def send_image(request: Request, response: Response, satellite: str = Depends(require_satellite)) -> Dict[str, Any]:
     """The body is the file itself, a GeoTIFF of up to 1 GB. The answer comes when the image is on our map grid.
 
-    Sending the same image twice is fine. Its finds appear in `/api/v1/candidates` a few minutes later.
+    `sea_brightness_db` is the middle brightness of the sea that we read from the file. Compare it with what your own
+    software shows: if `values` is wrong, the finds are wrong too. Sending the same image twice is fine. Its finds
+    appear in `/api/v1/candidates` a few minutes later.
     """
     db = _get_db()
     image_id, is_new = await sending.receive(request, satellite, db)
     response.status_code = 201 if is_new else 200
-    return {"status": "success", "image": _image_answer(await run_in_threadpool(db.image, image_id))}
+    row = await run_in_threadpool(db.image, image_id)
+    return {"status": "success", "image": _image_answer(row), "sea_brightness_db": row["sea_db"]}
 
 
 @app.get("/api/v1/satellites", summary="The satellites, their images, and what people said about the finds in them")

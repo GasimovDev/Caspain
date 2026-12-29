@@ -13,14 +13,16 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 import numpy as np
 import rasterio
-from affine import Affine
+from affine import Affine, AffineError
+from rasterio._err import CPLE_BaseError     # rasterio passes some errors of GDAL on as they are
 from rasterio.control import GroundControlPoint
 from rasterio.enums import ColorInterp, MaskFlags
 from rasterio.errors import RasterioError
@@ -36,12 +38,20 @@ MOST_PIXELS = 2_000_000_000
 MOST_BLOCK_BYTES = 200_000_000     # the smallest part of a file that can be unpacked alone
 COARSEST_M = 100.0
 MIN_VALID_SHARE = 0.01
+MOST_GRID_PIXELS = 80_000_000      # 128,000 km2. The worker looks through all of it at once, in 1 GB of memory
+MOST_MISFIT_M = 200.0              # of ground control points, 5 pixels of our grid
+DARKEST_DB = -100.0                # less than that is no brightness but a sign for "no data"
 CALIBRATED_DB = (-45.0, 5.0)       # the middle brightness of the sea, in any radar image
 PIECE = 1024                       # pixels of our grid that are made at once, 41 km
 BLOCK = 512
-ROWS_AT_ONCE = 1024                # of the file
+ROWS_AT_ONCE = 1024                # of the file, or fewer if they are long
+PIXELS_AT_ONCE = 20_000_000
 OUTLINE_EVERY = 8                  # rows of our grid, 320 m
 CACHE_MB = 32
+
+_DAMAGED = "The GeoTIFF is damaged or was cut off on the way. Please send it again."
+_NO_PLACE = ("The place of the image on Earth cannot be worked out. Please check its map projection or its ground control "
+             "points.")
 
 
 class ReceivedError(ValueError):
@@ -53,6 +63,16 @@ class Placed:
     footprint: Dict[str, Any]   # GeoJSON, longitude and latitude: around all pixels with data
     sea_area_km2: float         # watched sea in the footprint
     valid_share: float          # how much of it has data
+    sea_db: float               # the middle brightness of the sea
+
+
+@contextmanager
+def _blame(sentence: str) -> Iterator[None]:
+    """Turns an error of GDAL into a sentence for the sender."""
+    try:
+        yield
+    except (RasterioError, CPLE_BaseError, AffineError):
+        raise ReceivedError(sentence) from None
 
 
 class _Place:
@@ -67,6 +87,20 @@ class _Place:
             raise ReceivedError("The file does not say where it lies on Earth. It needs a map projection or ground "
                                 "control points.")
         self._of_points = GCPTransformer(self._points) if self._points else None
+        if self._points:
+            self._check_points()
+
+    def _check_points(self) -> None:
+        """The place comes from a smooth curve through all points. One that is wrong pulls everything with it."""
+        x, y = self.metres(np.array([point.col for point in self._points]), np.array([point.row for point in self._points]))
+        right_x, right_y = transform(self.crs, CRS, [point.x for point in self._points], [point.y for point in self._points])
+        worst = np.hypot(x - right_x, y - right_y).max()
+        if not np.isfinite(worst):
+            raise ReceivedError(_NO_PLACE)
+        if worst > MOST_MISFIT_M:
+            raise ReceivedError(f"The ground control points do not fit together. With them the image would lie up to "
+                                f"{worst / 1000:.1f} km beside its place. Please export it with a map projection, or with "
+                                "more control points.")
 
     def metres(self, columns: np.ndarray, rows: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         if self._of_points:
@@ -108,17 +142,20 @@ def place_on_grid(source: Path, target: Path, *, values: str, factor: float = 1.
 
     `values` says what the numbers in the file are. With "power" the brightness is factor * number,
     with "amplitude" it is factor * number squared, and with "db" the number is taken as it is.
-    Raises ReceivedError if the image cannot be used, and then leaves no `target`.
+    Raises ReceivedError if the image cannot be used, and OSError if there is no room for `target`. Then no
+    `target` is left.
     """
     try:
         with rasterio.Env(GDAL_CACHEMAX=CACHE_MB, GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_PAM_ENABLED=False):
             with _opened(source, band) as file:
-                return _place(_Reader(file, values, factor, band), target,
-                              {"IMAGE_ID": image_id, "ENCODING": "dB = value / 500 - 60, 0 = no data"}, polarisation)
+                with _blame(_NO_PLACE):
+                    image = _Reader(file, values, factor, band)
+                return _place(image, target, {"IMAGE_ID": image_id, "ENCODING": "dB = value / 500 - 60, 0 = no data"},
+                              polarisation)
     except BaseException as exc:
         target.unlink(missing_ok=True)
-        if isinstance(exc, RasterioError):
-            raise ReceivedError("The GeoTIFF is damaged or was cut off on the way. Please send it again.") from None
+        if isinstance(exc, (RasterioError, CPLE_BaseError)):       # reading has its own sentences
+            raise OSError(f"Our copy of the image could not be written: {exc}") from None
         raise
 
 
@@ -168,8 +205,7 @@ class _Reader:
         x, y = self.place.metres(*middle)
         sizes = np.hypot(x[1:] - x[0], y[1:] - y[0])
         if not np.isfinite(sizes).all() or not sizes.min() > 0:
-            raise ReceivedError("The place of the image on Earth cannot be worked out. Please check its map projection "
-                                "or its ground control points.")
+            raise ReceivedError(_NO_PLACE)
         if sizes.max() > COARSEST_M:
             raise ReceivedError(f"The pixels are larger than {COARSEST_M:.0f} m. The detector works with {2 * GRID_M} m, "
                                 "so it would miss most slicks.")
@@ -204,47 +240,60 @@ class _Reader:
         return out
 
     def _averaged(self, column: int, row: int, width: int, height: int) -> np.ndarray:
-        """The mean power of blocks of pixels. A block needs data in half of its pixels."""
+        """The mean power of blocks of pixels.
+
+        A block needs a number above 0 in half of its pixels. Other zeros in it count as dark, because software
+        that takes the noise away leaves them in dark water. A block of zeros is an empty part of the image.
+        """
         across, down = self.by
         power = np.empty((height // down, width // across), np.float32)
-        at_once = max(1, ROWS_AT_ONCE // down)
+        at_once = max(1, min(ROWS_AT_ONCE, PIXELS_AT_ONCE // width) // down)
         for start in range(0, len(power), at_once):
             lines = min(at_once, len(power) - start)
             part, valid = self._power(Window(column, row + start * down, width, lines * down))
             blocks = (lines, down, power.shape[1], across)
+            seen = (part > 0).reshape(blocks).sum((1, 3))
             count = valid.reshape(blocks).sum((1, 3))
             total = part.reshape(blocks).sum((1, 3))
-            power[start:start + lines] = np.where(2 * count >= down * across, total / np.maximum(count, 1), np.nan)
+            power[start:start + lines] = np.where(2 * seen >= down * across, total / np.maximum(count, 1), np.nan)
         return power
 
     def _power(self, window: Window) -> Tuple[np.ndarray, np.ndarray]:
-        numbers = self._file.read(self._band, window=window)
-        valid = np.isfinite(numbers)
+        """The brightness as power, and which pixels hold data. Many files do not say which number means "no data"."""
+        with _blame(_DAMAGED):
+            numbers = self._file.read(self._band, window=window)
+            mask = self._file.read_masks(self._band, window=window) > 0 if self._masked else True
+        valid = np.isfinite(numbers) & mask
         if self._nothing is not None:
             valid &= numbers != self._nothing
-        elif not self._masked and self._values != "db":
-            valid &= numbers != 0          # most files have it around the image, and do not say so
-        if self._masked:
-            valid &= self._file.read_masks(self._band, window=window) > 0
         numbers = np.where(valid, numbers, 0).astype(np.float32)
         with np.errstate(over="ignore"):
             if self._values == "db":
-                power = 10 ** (numbers / 10)
+                valid &= (numbers != 0) & (numbers > DARKEST_DB)
+                power = 10 ** (np.where(valid, numbers, 0) / 10)
             else:
+                numbers = np.maximum(numbers, 0)
                 power = self._factor * (numbers if self._values == "power" else numbers * numbers)
-        valid &= np.isfinite(power) & (power >= 0)
+        valid &= np.isfinite(power)
         return np.where(valid, power, 0).astype(np.float32), valid
 
 
 def _place(image: _Reader, target: Path, tags: Dict[str, str], polarisation: str) -> Placed:
-    x, y = image.outline()
+    with _blame(_NO_PLACE):
+        x, y = image.outline()
     usable = np.isfinite(x) & np.isfinite(y)
-    sea = sea_part(_around(np.column_stack([x[usable], y[usable]]))) if usable.sum() > 3 else None
+    outline = _around(np.column_stack([x[usable], y[usable]]))
+    if outline is None:
+        raise ReceivedError(_NO_PLACE)
+    sea = sea_part(outline)
     if sea is None:
         raise ReceivedError(_elsewhere(x, y))
 
     left, bottom, right, top = sea.bounds
     width, height = round((right - left) / GRID_M), round((top - bottom) / GRID_M)
+    if width * height > MOST_GRID_PIXELS:
+        raise ReceivedError("The image shows too much of the sea at once. Please cut it into parts of at most 300 km by "
+                            "300 km.")
     levels, with_data = np.zeros(65536, np.int64), []
     with rasterio.open(target, "w", driver="GTiff", width=width, height=height, count=1, dtype="uint16", crs=CRS,
                        transform=from_origin(left, top, GRID_M, GRID_M), nodata=0, compress="deflate", predictor=2,
@@ -256,7 +305,8 @@ def _place(image: _Reader, target: Path, tags: Dict[str, str], polarisation: str
                 window = Window(column, row, min(PIECE, width - column), min(PIECE, height - row))
                 west, north = left + column * GRID_M, top - row * GRID_M
                 piece = (west, north - window.height * GRID_M, west + window.width * GRID_M, north)
-                power = image.onto(piece, (window.height, window.width))
+                with _blame(_NO_PLACE):
+                    power = image.onto(piece, (window.height, window.width))
                 if power is None:
                     continue
                 valid = np.isfinite(power)
@@ -266,14 +316,15 @@ def _place(image: _Reader, target: Path, tags: Dict[str, str], polarisation: str
                 level[valid] = np.clip(np.round((10 * np.log10(np.maximum(power[valid], 1e-9)) + 60) * 500), 1, 65535)
                 levels += np.bincount(level.ravel(), minlength=65536)
                 file.write(level, 1, window=window)
+    levels[0] = 0
+    _read_back(target, int(levels.sum()))
 
     footprint = _around(np.array(with_data)) if len(with_data) > 2 else None
-    levels[0] = 0
     if footprint is None or not levels.any():
         raise ReceivedError("The image has no data over the watched sea.")
     sea = sea_part(footprint)
     if sea is None:
-        raise ReceivedError(_elsewhere(x, y))
+        raise ReceivedError(f"The image has data for less than {MIN_SEA_KM2:.0f} km2 of the watched sea.")
     valid_share = min(1.0, float(levels.sum()) * GRID_M ** 2 / 1e6 / sea.area_km2)
     if valid_share < MIN_VALID_SHARE:
         raise ReceivedError("The image has no data over the watched sea.")
@@ -282,7 +333,16 @@ def _place(image: _Reader, target: Path, tags: Dict[str, str], polarisation: str
         raise ReceivedError(
             f"The numbers do not look calibrated. Check `values` and `factor`. With them the sea has {middle:.0f} dB, "
             f"and in a radar image it has between {CALIBRATED_DB[0]:.0f} and {CALIBRATED_DB[1]:.0f} dB.")
-    return Placed(footprint=footprint, sea_area_km2=sea.area_km2, valid_share=round(valid_share, 3))
+    return Placed(footprint=footprint, sea_area_km2=sea.area_km2, valid_share=round(valid_share, 3),
+                  sea_db=round(middle, 1))
+
+
+def _read_back(target: Path, with_data: int) -> None:
+    """A disk that is full can cut the end of a file off without any error."""
+    with rasterio.open(target) as file:
+        found = sum(int(np.count_nonzero(file.read(1, window=window))) for _, window in file.block_windows(1))
+    if found != with_data:
+        raise OSError("Our copy of the image could not be written: some of its pixels are missing")
 
 
 def _corners(valid: np.ndarray, west: float, north: float) -> List[Tuple[float, float]]:

@@ -1,4 +1,5 @@
 """POST /images: the owner of another satellite sends one radar image."""
+import resource
 import socket
 import threading
 import time
@@ -56,6 +57,7 @@ def test_an_image_is_stored_and_waits_for_its_check(door, db, sea, tmp_path):
     assert answer.status_code == 201, answer.text
     image = answer.json()["image"]
     assert answer.json()["status"] == "success" and image == door.get(f"/api/v1/images/{image['image_id']}").json()["image"]
+    assert answer.json()["sea_brightness_db"] == pytest.approx(-18, abs=0.1)
     assert image["image_id"].startswith("kazsar-1_20261228T024353_") and image["platform"] == "kazsar-1"
     assert (image["status"], image["check"]["state"], image["detector_tested"]) == ("stored", "waiting", False)
     assert image["valid_share"] == 1.0 and image["sea_area_km2"] == pytest.approx(625, rel=0.01)
@@ -183,12 +185,43 @@ def test_one_at_a_time_while_the_others_get_answers(door, sea, monkeypatch):
     first.join()
     assert answers[0].status_code == 201 and post(door, sea, OTHER).status_code == 201
 
-def test_a_failure_opens_the_door_again(door, sea, monkeypatch):
+def test_a_failure_is_told_and_opens_the_door_again(door, db, sea, tmp_path, monkeypatch, caplog):
     with monkeypatch.context() as broken:
         broken.setattr(sending, "place_on_grid", lambda *a, **b: 1 / 0)
-        with pytest.raises(ZeroDivisionError):
-            post(door, sea)
+        assert_refused(post(door, sea), 500, "went wrong on this server", db, tmp_path)
+        assert "ZeroDivisionError" in caplog.text
     assert post(door, sea).status_code == 201
+
+def test_an_image_that_was_not_noted_can_be_sent_again(door, db, sea, monkeypatch):
+    with monkeypatch.context() as broken:
+        broken.setattr("src.storage.db.Database.add_received", lambda *a: 1 / 0)
+        assert post(door, sea).status_code == 500 and db.count_images() == {}
+    assert post(door, sea).status_code == 201 and db.count_images() == {"stored": 1}
+
+@pytest.mark.parametrize("room", [1_000_000, 3_000])
+def test_a_full_disk(door, db, sea, tmp_path, caplog, room):
+    """A limit for the size of files stands in for the full disk: too small for the upload, or for our copy."""
+    body = sea if room > 10_000 else tiny(tmp_path)
+    usual = resource.getrlimit(resource.RLIMIT_FSIZE)
+    try:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (room, usual[1]))
+        answer = post(door, body)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, usual)
+    assert_refused(answer, 503, "cannot store images", db, tmp_path)
+    assert "File too large" in caplog.text or "could not be written" in caplog.text
+    assert post(door, body).status_code == 201
+
+def tiny(tmp_path):
+    """An image of a few hundred bytes that becomes larger on our grid."""
+    from affine import Affine
+    from rasterio.warp import transform
+    (west, east), (south, north) = transform("EPSG:32639", "EPSG:4326", [LEFT, LEFT + SIDE], [TOP - SIDE, TOP])
+    size = (int((east - west) / 0.0008), int((north - south) / 0.0008))
+    change = lambda pixels: np.round(-18 + 3 * np.sin(np.arange(pixels.size) / 40).reshape(pixels.shape))
+    send(tmp_path / "tiny.tif", Affine(0.0008, 0, west, 0, -0.0008, north), size, "EPSG:4326", change=change, dtype="int8",
+         compress="deflate")
+    return (tmp_path / "tiny.tif").read_bytes()
 
 # ------------------------------------------------------------------ with a real server
 @pytest.fixture

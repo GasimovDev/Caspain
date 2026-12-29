@@ -1,4 +1,5 @@
 """An image that another satellite's owner sends is put on our grid, or refused with a reason."""
+import resource
 import subprocess
 import sys
 import textwrap
@@ -124,17 +125,34 @@ def test_a_hole_in_the_image_is_missing_sea(tmp_path):
     result, level, _, _ = placed(tmp_path, send(tmp_path / "sent.tif", change=hole))
     assert result.valid_share == pytest.approx(1 - 64 / 625, abs=0.02) and (level == 0).any()
 
-@pytest.mark.parametrize("values,nodata,empty,missing", [
-    ("power", None, 0, True), ("amplitude", None, 0, True), ("power", -9999, 0, False), ("power", -9999, -9999, True),
-    ("db", -9999, -9999, True), ("db", None, np.nan, True)])
-def test_which_pixels_hold_no_data(tmp_path, values, nodata, empty, missing):
+@pytest.mark.parametrize("values,nodata,empty", [
+    ("power", None, 0), ("amplitude", None, 0), ("power", -9999, -9999), ("db", -9999, -9999), ("db", None, np.nan),
+    # Nobody said that these are empty. Taken as sea, they hide a slick or look like one.
+    ("power", -9999, 0), ("power", np.nan, 0), ("amplitude", 65535, 0), ("amplitude", None, -9999), ("power", None, -1),
+    ("db", None, 0), ("db", np.nan, 0), ("db", None, -9999), ("db", None, 9999), ("db", None, -32768)])
+def test_which_pixels_hold_no_data(tmp_path, values, nodata, empty):
     def stripe(pixels):
         pixels[300:350] = empty
         return pixels
     told = send(tmp_path / "sent.tif", values=values, nodata=nodata, change=stripe)
     _, level, profile, _ = placed(tmp_path, told)
     row = int((profile["transform"].f - (TOP - 325 * 40)) / 40)
-    assert (level[row, 100:400] == (0 if missing else 1)).all()       # 1 is the darkest
+    assert (level[row, 100:400] == 0).all() and (level[row - 60, 100:400] > 0).all()
+
+@pytest.mark.parametrize("nodata", [None, -1])
+def test_single_zeros_in_dark_water_count_as_dark(tmp_path, nodata):
+    """Software that takes the noise away leaves zeros between the other pixels where the sea is dark."""
+    def holes(pixels):
+        return np.where(np.random.default_rng(1).random(pixels.shape) < 0.3, 0, pixels)
+    told = send(tmp_path / "sent.tif", Affine(10, 0, LEFT, 0, -10, TOP), (2500, 2500), values="power", nodata=nodata, change=holes)
+    result, level, _, _ = placed(tmp_path, told)
+    assert result.valid_share > 0.96                # a few squares of 40 m have too many zeros
+    assert np.median(level[level > 0]) / 500 - 60 == pytest.approx(SEA_DB + 10 * np.log10(0.7), abs=0.1)
+
+@pytest.mark.parametrize("values,factor", [("db", 1.0), ("amplitude", 1.23e-6)])
+def test_the_middle_brightness_of_the_sea_is_told(tmp_path, values, factor):
+    result, _, _, _ = placed(tmp_path, send(tmp_path / "sent.tif", values=values, factor=factor))
+    assert result.sea_db == pytest.approx(SEA_DB, abs=0.1) and result.sea_db == round(result.sea_db, 1)
 
 def test_land_is_left_out(tmp_path):
     result, level, profile, _ = placed(tmp_path, send(tmp_path / "sent.tif", Affine(40, 0, 490_000, 0, -40, 4_850_000), (1000, 1000)))
@@ -183,6 +201,34 @@ def test_an_image_without_a_place(tmp_path):
         file.write(np.full((625, 625), -18, np.float32), 1)
     assert "does not say where it lies" in refusal(tmp_path, dict(values="db", factor=1.0))
 
+def sent_with(tmp_path, crs=CRS, points=None, **place):
+    if points:
+        place = {"gcps": [GroundControlPoint(*point) for point in points]}
+    with rasterio.open(tmp_path / "sent.tif", "w", driver="GTiff", width=625, height=625, count=1, dtype="float32",
+                       crs=crs, **place) as file:
+        file.write(np.full((625, 625), -18, np.float32), 1)
+    return dict(values="db", factor=1.0)
+
+CORNERS = [(row, column, LEFT + column * 40, TOP - row * 40) for row in (0, 625) for column in (0, 625)]
+AS_USUAL = {"transform": Affine(40, 0, LEFT, 0, -40, TOP)}
+
+@pytest.mark.parametrize("place", [
+    {"points": [(row, column, LEFT + column * 40, TOP - row * 40) for row in (0, 625) for column in (0, 300, 625)]},
+    {"points": [(at, at, LEFT + at * 40, TOP - at * 40) for at in (0, 200, 400, 600)]}, {"points": CORNERS[:1] * 4},
+    {"crs": rasterio.crs.CRS.from_wkt('LOCAL_CS["x",UNIT["metre",1]]'), **AS_USUAL},
+    {"crs": "EPSG:4978", **AS_USUAL}, {"transform": Affine(40, 40, LEFT, 40, 40, TOP)},
+    {"transform": Affine(40, 0, 1e300, 0, -40, TOP)}],
+    ids=["points in two rows", "points in a line", "one point", "local map", "geocentric", "flat", "far out"])
+def test_a_place_that_cannot_be_worked_out(tmp_path, place):
+    assert "cannot be worked out" in refusal(tmp_path, sent_with(tmp_path, **place))
+
+def test_control_points_that_do_not_fit_together(tmp_path):
+    result, _, _, _ = placed(tmp_path, sent_with(tmp_path, points=CORNERS))
+    assert result.valid_share > 0.98                # four corners are enough for an image that is not bent
+    row, column, x, y = CORNERS[0]
+    reason = refusal(tmp_path, sent_with(tmp_path, points=[(row, column, x + 20_000, y), *CORNERS[1:]]))
+    assert "do not fit together" in reason and "5.0 km" in reason
+
 def test_photos(tmp_path):
     with rasterio.open(tmp_path / "sent.tif", "w", driver="GTiff", width=625, height=625, count=3, dtype="uint8",
                        photometric="RGB", crs=CRS, transform=Affine(40, 0, LEFT, 0, -40, TOP)) as file:
@@ -228,8 +274,44 @@ def test_a_file_with_huge_tiles(tmp_path):
         pass
     assert "tiles" in refusal(tmp_path, dict(values="amplitude", factor=1.0))
 
-def test_memory_of_a_large_image(tmp_path):
-    """As large as a wide image of ICEYE: 20,000 by 18,000 pixels of 6 m, with only control points."""
+def test_an_image_of_almost_the_whole_sea(tmp_path):
+    """The worker would need more memory for it than its service has."""
+    with rasterio.open(tmp_path / "sent.tif", "w", driver="GTiff", width=4_500, height=9_000, count=1, dtype="uint8",
+                       crs=CRS, transform=Affine(90, 0, 330_000, 0, -90, 5_220_000), sparse_ok=True, tiled=True):
+        pass
+    assert "cut it into parts" in refusal(tmp_path, dict(values="amplitude", factor=1.0))
+
+def test_data_for_only_a_small_part_of_the_sea(tmp_path):
+    def corner(pixels):
+        pixels[100:], pixels[:, 100:] = np.nan, np.nan
+        return pixels
+    assert "has data for less than 25 km2" in refusal(tmp_path, send(tmp_path / "sent.tif", change=corner))
+
+def test_a_full_disk_is_not_the_fault_of_the_file(tmp_path):
+    """A limit for the size of files stands in for the full disk."""
+    told = send(tmp_path / "sent.tif", change=lambda pixels: pixels + np.random.default_rng(1).normal(0, 1, pixels.shape).astype("f4"))
+    placed(tmp_path, told)
+    size, usual = (tmp_path / "grid.tif").stat().st_size, resource.getrlimit(resource.RLIMIT_FSIZE)
+    for room in (100, size // 2, size - 20_000, size - 500, size - 1):
+        try:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (room, usual[1]))
+            with pytest.raises(OSError) as failure:
+                place_on_grid(tmp_path / "sent.tif", tmp_path / "grid.tif", image_id="A", polarisation="VV", **told)
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, usual)
+        assert "could not be written" in str(failure.value) and not (tmp_path / "grid.tif").exists()
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_memory_of_a_large_image(tmp_path, wide):
+    """As large as a wide image of ICEYE: 20,000 by 18,000 pixels of 6 m, with only control points. Or a small file with
+    very many fine pixels."""
+    if wide:
+        with rasterio.open(tmp_path / "sent.tif", "w", driver="GTiff", width=70_000, height=12_000, count=1, dtype="uint16",
+                           crs=CRS, transform=Affine(0.5, 0, 430_000, 0, -0.5, 4_790_000), tiled=True, sparse_ok=True,
+                           compress="deflate") as file:
+            for column in range(0, 70_000, 7_000):
+                file.write(np.full((12_000, 512), 114, np.uint16), 1, window=Window(column, 0, 512, 12_000))
+        return check_memory(tmp_path, 0.01)
     place = Affine(6, 0, 400_000, 0, -6, 4_800_000)
     points = [GroundControlPoint(row, column, *(place @ (column, row)))
               for row in range(0, 18_001, 3000) for column in range(0, 20_001, 4000)]
@@ -238,6 +320,9 @@ def test_memory_of_a_large_image(tmp_path):
         for row in range(0, 18_000, 512):
             lines = min(512, 18_000 - row)
             file.write(np.full((lines, 20_000), 114, np.uint16), 1, window=Window(0, row, 20_000, lines))
+    check_memory(tmp_path, 0.98)
+
+def check_memory(tmp_path, least_share):
     program = textwrap.dedent("""
         import re, sys
         from pathlib import Path
@@ -251,4 +336,4 @@ def test_memory_of_a_large_image(tmp_path):
                           cwd=Path(__file__).resolve().parents[1])
     assert done.returncode == 0, done.stderr
     share, megabytes = done.stdout.split()
-    assert float(share) > 0.98 and int(megabytes) < 700
+    assert float(share) > least_share and int(megabytes) < 700
