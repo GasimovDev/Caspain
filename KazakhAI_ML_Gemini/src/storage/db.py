@@ -229,6 +229,16 @@ class Database:
                                      for value in (getattr(image, c) for c in columns)]).rowcount
                 for image in images)
 
+    def add_received(self, image: Dict[str, Any], saved: SavedFile, now: datetime) -> bool:
+        """Keeps an image that was sent to us, and puts it in the queue for its check. False if it is there already."""
+        row = {**image, "capture_ended_at": image["captured_at"], "published_at": now, "stored_at": now, "status": "stored",
+               "footprint": Jsonb(image["footprint"]), "file_key": saved.key, "file_sha256": saved.sha256,
+               "file_bytes": saved.bytes}
+        return self._one(f"WITH stored AS (INSERT INTO images ({', '.join(row)}) VALUES ({', '.join(['%s'] * len(row))}) "
+                         "ON CONFLICT (image_id) DO NOTHING RETURNING image_id) "
+                         "INSERT INTO image_checks (image_id) SELECT image_id FROM stored RETURNING image_id",
+                         list(row.values())) is not None
+
     # ---------------------------------------------- the worker and its images
     # A download is one attempt at one image. It is identified by the row that
     # claim_image returned, so that a late result of an older attempt changes nothing.
@@ -413,11 +423,11 @@ class Database:
         return self._all(f"SELECT {self._FIND} FROM {self._JUDGED} WHERE {' AND '.join(conditions)} "
                          f"{self._NEWEST} LIMIT %s", [*params, limit])
 
-    def candidates_of_pass(self, captured_at: datetime) -> List[Dict[str, Any]]:
-        """The patches of all images that the satellite took on the same pass as the one of this time."""
+    def candidates_of_pass(self, captured_at: datetime, platform: str) -> List[Dict[str, Any]]:
+        """The patches of all images that this satellite took on the same pass as the one of this time."""
         return self._all(f"SELECT {self._FIND} FROM {self._JUDGED} WHERE {self._CANDIDATE} "
-                         f"AND i.captured_at BETWEEN %s AND %s {self._NEWEST}",
-                         (captured_at - SAME_PASS, captured_at + SAME_PASS))
+                         f"AND i.captured_at BETWEEN %s AND %s AND i.platform = %s {self._NEWEST}",
+                         (captured_at - SAME_PASS, captured_at + SAME_PASS, platform))
 
     def candidate(self, patch_id: int) -> Optional[Dict[str, Any]]:
         return self._one(f"SELECT {self._FIND}, p.outline FROM {self._JUDGED} "
@@ -450,10 +460,10 @@ class Database:
 
     # ------------------------------------------------------------- the worker itself
     def worker_status(self) -> Dict[str, Any]:
-        return self._one("SELECT last_loop_at, last_search_at, last_error, last_error_at FROM worker_status")
+        return self._one("SELECT last_loop_at, last_search_at, last_error, last_error_at, sentinel_1 FROM worker_status")
 
-    def worker_alive(self, now: datetime) -> None:
-        self._run("UPDATE worker_status SET last_loop_at = %s", (now,))
+    def worker_alive(self, now: datetime, sentinel_1: bool = True) -> None:
+        self._run("UPDATE worker_status SET last_loop_at = %s, sentinel_1 = %s", (now, sentinel_1))
 
     def search_done(self, now: datetime) -> None:
         self._run("UPDATE worker_status SET last_search_at = %s", (now,))
@@ -533,6 +543,19 @@ class Database:
         """Copernicus processing units spent on images whose last download began this month (UTC)."""
         return self._one("SELECT coalesce(sum(units_spent), 0) AS units FROM images "
                          "WHERE started_at >= date_trunc('month', %s::timestamptz)", (now,))["units"]
+
+    def satellites(self) -> List[Dict[str, Any]]:
+        """For each satellite its stored images, and what people said about the finds in them."""
+        answers = ("waiting", "oil", "not_oil", "unsure")
+        counts = ", ".join(f"count(*) FILTER (WHERE coalesce(r.answer, 'waiting') = '{answer}') AS {answer}"
+                           for answer in answers)
+        finds = {row.pop("platform"): row for row in self._all(
+            f"SELECT i.platform, {counts} FROM {self._JUDGED} WHERE {self._CANDIDATE} GROUP BY i.platform")}
+        rows = self._all(
+            "SELECT i.platform, count(*) AS images, count(*) FILTER (WHERE c.state = 'done') AS images_checked, "
+            "max(i.captured_at) AS last_image_at FROM images i LEFT JOIN image_checks c USING (image_id) "
+            "WHERE i.status = 'stored' GROUP BY i.platform ORDER BY i.platform")
+        return [{**row, "finds": finds.get(row["platform"], dict.fromkeys(answers, 0))} for row in rows]
 
     def _agreement(self) -> Dict[str, Any]:
         """Patches that two or more people judged, and those where the latest answers of all of them agree."""

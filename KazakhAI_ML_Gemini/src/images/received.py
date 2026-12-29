@@ -10,10 +10,13 @@ can point to files of this server, and it is read in small pieces.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 import rasterio
@@ -86,6 +89,17 @@ class _Place:
             return {"gcps": [GroundControlPoint((point.row - row) / by[1], (point.col - column) / by[0], point.x, point.y)
                              for point in self._points]}
         return {"src_transform": self._affine @ Affine.translation(column, row) @ Affine.scale(*by)}
+
+
+def received_id(satellite: str, original_sha256: str, told: Mapping[str, Any]) -> str:
+    """The ID of an image that was sent to us. `told` is all that was said about the file.
+
+    The same call always gives the same ID, so an image that is sent twice is kept once. A call that
+    corrects something gives another one.
+    """
+    captured_at: datetime = told["captured_at"].astimezone(timezone.utc)
+    said = json.dumps([original_sha256, {**told, "captured_at": captured_at.isoformat()}], sort_keys=True)
+    return f"{satellite}_{captured_at:%Y%m%dT%H%M%S}_{hashlib.sha256(said.encode()).hexdigest()[:12]}"
 
 
 def place_on_grid(source: Path, target: Path, *, values: str, factor: float = 1.0, band: int = 1,

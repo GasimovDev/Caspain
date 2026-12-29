@@ -313,7 +313,7 @@ def get_candidate(patch_id: PatchId) -> Dict[str, Any]:
     if find is None:
         raise _no_such_find(patch_id)
     nearby = []
-    for other in db.candidates_of_pass(find["captured_at"]):
+    for other in db.candidates_of_pass(find["captured_at"], find["platform"]):
         distance = haversine_km(find["centre_lat"], find["centre_lon"], other["centre_lat"], other["centre_lon"])
         if other["patch_id"] != patch_id and distance <= NEARBY_KM:
             nearby.append({**other, "distance_km": round(distance, 1)})

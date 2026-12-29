@@ -78,6 +78,9 @@ def _incident_for(db: Database, find: Dict[str, Any], wanted: Optional[str]) -> 
     incident = db.incident_by_id(wanted) if re.fullmatch(r"SLICK-[0-9]{8}-[0-9]+", wanted) else None
     if incident is None:
         raise ReviewError(404, "There is no incident with this ID.")
+    if db.image(incident["image_id"])["platform"] != find["platform"]:
+        raise ReviewError(409, "This find is from another satellite than the incident. The same slick would count twice, "
+                               "so only pieces from one satellite can be joined.")
     times = [incident["detected_at"], *(piece["captured_at"] for piece in db.patches_of_incident(wanted))]
     if any(abs(time - find["captured_at"]) > SAME_PASS for time in times):
         raise ReviewError(409, "This find is from another time than the incident. Only pieces that the satellite saw "

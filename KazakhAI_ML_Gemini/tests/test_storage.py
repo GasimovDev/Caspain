@@ -13,7 +13,7 @@ READING = {"observed_at": "2026-12-28T10:00:00+00:00", "coordinates_lat": 43.65,
 
 def test_migrate_twice_changes_nothing(database_url):
     db = Database(database_url)
-    assert db.migrate() == ["001_start.sql", "002_checks.sql", "003_reviews.sql"]
+    assert db.migrate() == ["001_start.sql", "002_checks.sql", "003_reviews.sql", "004_satellites.sql"]
     db.insert_weather(READING)
     assert db.migrate() == []
     assert db.stats()["weather_records"] == 1
@@ -29,7 +29,7 @@ def test_two_services_can_start_at_the_same_moment(database_url):
     for t in threads: t.start()
     for t in threads: t.join()
     for db in databases: db.close()
-    assert sorted(applied) == [[], [], [], ["001_start.sql", "002_checks.sql", "003_reviews.sql"]]
+    assert sorted(applied) == [[], [], [], ["001_start.sql", "002_checks.sql", "003_reviews.sql", "004_satellites.sql"]]
 
 def test_reading_does_not_wait_for_a_writer(db):
     answer = {}

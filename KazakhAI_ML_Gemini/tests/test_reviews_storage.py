@@ -58,7 +58,7 @@ def test_finds_from_before_this_version_get_their_picture(database_url, monkeypa
                          "VALUES (%s, 'done', %s, 'x', now())", (name, result))
         conn.execute("INSERT INTO patches (image_id, outline, centre_lat, centre_lon, area_km2, length_km, contrast_db, "
                      "wind_ms, score) VALUES ('WITH', '{}', 1, 1, 1, 1, 1, 1, 1)")
-    assert db.migrate() == ["003_reviews.sql"]
+    assert db.migrate() == ["003_reviews.sql", "004_satellites.sql"]
     assert db.candidates() == []                 # nobody can judge it yet
     db.recover_stuck(NOW)
     assert db.count_checks() == {"done": 1, "waiting": 1}
@@ -140,7 +140,7 @@ def test_finds_of_the_same_pass(db):
     (a,) = found(db, "A", slick())
     (b,) = found(db, "B", slick(), captured=NOW - 3 * HOUR + timedelta(minutes=10))
     found(db, "C", slick(), captured=NOW - 3 * HOUR - timedelta(minutes=11))
-    assert numbers(db.candidates_of_pass(NOW - 3 * HOUR)) == [b, a]
+    assert numbers(db.candidates_of_pass(NOW - 3 * HOUR, "sentinel-1a")) == [b, a]
 
 def test_age_of_an_incident(db):
     patches = found(db, "A", slick(3), slick(2), slick(1))
