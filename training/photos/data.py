@@ -1,4 +1,4 @@
-"""The colour images for training: tiles of MADOS with their labels, and windows of the Caspian with ours."""
+"""The colour images for training: tiles of MADOS with their labels, windows of the Caspian with ours, and pieces without oil."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from model import KINDS
 
 CASPIAN = Path(__file__).resolve().parents[1] / "caspian"
 UNKNOWN = 255
+NOT_OIL = 254               # the kind is not known, but it is surely not oil
 # The published labels of MADOS, by their number, in our kinds.
 MADOS = {1: "floating", 2: "algae", 3: "algae", 4: "floating", 5: "solid", 6: "oil", 7: "water", 8: "mud", 9: "floating",
          10: "mud", 11: "water", 12: "water", 13: "solid", 14: "floating", 15: "floating"}
@@ -66,3 +67,10 @@ def caspian(folder: Path) -> List[Window]:
         result.append(Window(row["window"], row["shows"], row["list"],
                              np.nan_to_num(np.load(folder / f"{row['window']}.npz")["bands"], nan=0.02), kinds))
     return result
+
+
+def ordinary(folder: Path) -> np.ndarray:
+    """The pieces that ordinary.py wrote: piece, band, row, column."""
+    with (CASPIAN / "ordinary.csv").open(encoding="utf-8") as file:
+        photos = sorted({row["photo"] for row in csv.DictReader(file)})
+    return np.nan_to_num(np.concatenate([np.load(folder / f"{photo}.npz")["pieces"] for photo in photos]), nan=0.02)

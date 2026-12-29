@@ -31,7 +31,7 @@ from rasterio.warp import Resampling, reproject, transform
 from rasterio.windows import Window
 from scipy.spatial import ConvexHull, QhullError
 
-from src.area.area import CRS, GRID_M, MIN_SEA_KM2, Bounds, sea_mask, sea_part
+from src.area.area import CRS, GRID_M, MIN_SEA_KM2, READ_CACHE, Bounds, sea_mask, sea_part
 
 VALUES = ("db", "power", "amplitude")
 MOST_PIXELS = 2_000_000_000
@@ -47,7 +47,6 @@ BLOCK = 512
 ROWS_AT_ONCE = 1024                # of the file, or fewer if they are long
 PIXELS_AT_ONCE = 20_000_000
 OUTLINE_EVERY = 8                  # rows of our grid, 320 m
-CACHE_MB = 32
 
 _DAMAGED = "The GeoTIFF is damaged or was cut off on the way. Please send it again."
 _NO_PLACE = ("The place of the image on Earth cannot be worked out. Please check its map projection or its ground control "
@@ -146,7 +145,7 @@ def place_on_grid(source: Path, target: Path, *, values: str, factor: float = 1.
     `target` is left.
     """
     try:
-        with rasterio.Env(GDAL_CACHEMAX=CACHE_MB, GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_PAM_ENABLED=False):
+        with rasterio.Env(GDAL_CACHEMAX=READ_CACHE, GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_PAM_ENABLED=False):
             with _opened(source, band) as file:
                 with _blame(_NO_PLACE):
                     image = _Reader(file, values, factor, band)

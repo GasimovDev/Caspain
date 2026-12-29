@@ -24,6 +24,7 @@ from rasterio.windows import Window, from_bounds
 FOLDER = Path(__file__).resolve().parent
 CRS = "EPSG:32639"
 GRID_M = 40
+READ_CACHE = 32 * 2 ** 20       # bytes. rasterio keeps so much of an image file in memory, otherwise 5% of the server's
 MIN_SEA_KM2 = 25.0
 # The outline in the catalogue is rounded, so look a little beyond it.
 MARGIN_M = 2000

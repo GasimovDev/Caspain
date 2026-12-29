@@ -23,6 +23,14 @@ class Images(NamedTuple):
     names: np.ndarray
 
 
+def square(db: np.ndarray, side: int = 512) -> np.ndarray:
+    """A few published images are higher or lower than the others. They are cut, or filled with no data."""
+    result = np.full((len(db), side, side), np.nan, db.dtype)
+    part = db[:, :side, :side]
+    result[:, :part.shape[1], :part.shape[2]] = part
+    return result
+
+
 def halve(db: np.ndarray) -> np.ndarray:
     """The mean power of 2 by 2 pixels. The archive has VH first."""
     power = 10 ** (db[::-1].astype(np.float32) / 10)
@@ -44,7 +52,7 @@ def read(folder: Path, masks: Path) -> Images:
         db, oil = np.empty((len(rows), 2, 256, 256), np.float16), np.zeros((len(rows), 256, 256), bool)
         for number, row in enumerate(rows):
             with np.load(folder / row["kind"] / f"{row['name']}.npz", allow_pickle=False) as image:
-                db[number] = halve(image["image"])
+                db[number] = halve(square(image["image"]))
             if row["kind"] == "oil":
                 with rasterio.open(masks / f"{row['name']}.tif") as file:
                     oil[number] = file.read(1).reshape(256, 8, 256, 8).mean((1, 3)) >= 0.5

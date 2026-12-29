@@ -17,7 +17,8 @@ QUIET = {"chlorophyll": 0.3, "mud": 0.2}    # log10: about 2 mg/m3 and 1.6 g/m3
 def light_of(chlorophyll, mud):
     """The light that such water reflects: red with mud, a peak at 709 nm with chlorophyll."""
     red = np.where(mud >= 0.9, 0.03, 0.002)
-    return np.stack([red, red + np.where(chlorophyll >= 0.9, 0.006, 0), np.full(red.shape, 0.001), np.full(red.shape, 0.001)])
+    edge = np.where(mud >= 0.9, 0.018, 0.002) + np.where(chlorophyll >= 0.9, 0.004, 0)
+    return np.stack([red, edge, np.full(red.shape, 0.001), np.full(red.shape, 0.001)])
 
 
 def day_map(light=None, **places):
@@ -57,13 +58,31 @@ def test_a_bloom_is_found_where_it_is():
     assert find.times_normal == pytest.approx(10 ** 1.2, rel=0.1)
 
 
-def test_high_chlorophyll_without_the_colour_of_algae_is_no_find():
-    """In muddy water the chlorophyll comes out too high. Blooms are brighter at 709 nm than in red, mud is not."""
+def with_light(*values):
     light = light_of(np.full((SIDE, SIDE), 0.3), np.full((SIDE, SIDE), 0.2))
-    light[:, BLOOM[0], BLOOM[1]] = np.array([0.080, 0.056, 0.014, 0.008])[:, None, None]    # 31 October 2025
-    assert look(day_map(light, chlorophyll=[(*BLOOM, 1.2)])).finds == []
-    light[:, BLOOM[0], BLOOM[1]] = np.array([0.044, 0.041, 0.018, 0.010])[:, None, None]    # 12 March 2026
-    assert look(day_map(light, chlorophyll=[(*BLOOM, 1.2)])).finds
+    light[:, BLOOM[0], BLOOM[1]] = np.array(values)[:, None, None]
+    return light
+
+
+@pytest.mark.parametrize("light", [(0.080, 0.056, 0.014, 0.008),        # mud, 31 October 2025
+                                   (0.104, 0.096, 0.052, 0.034),        # thick mud, 4 January 2026
+                                   (0.056, 0.063, 0.034, 0.021)])       # haze, 3 December 2026
+def test_high_chlorophyll_without_the_colour_of_algae_is_no_find(light):
+    """In muddy water and under haze the chlorophyll comes out too high. Blooms are much brighter at 709 nm than in red."""
+    assert look(day_map(with_light(*light), chlorophyll=[(*BLOOM, 1.2)])).finds == []
+
+
+@pytest.mark.parametrize("light", [(0.013, 0.030, 0.012, 0.007),        # 30 July 2026
+                                   (0.028, 0.039, 0.021, 0.012)])       # 4 October 2026
+def test_the_colour_of_algae_is_a_find(light):
+    (find,) = look(day_map(with_light(*light), chlorophyll=[(*BLOOM, 1.2)])).finds
+    assert find.kind == "algae"
+
+
+def test_mud_without_the_colour_of_mud_is_no_find():
+    assert look(day_map(with_light(0.042, 0.037, 0.016, 0.009), mud=[(*BLOOM, 1.9)])).finds == []     # clouds, 27 November 2026
+    (find,) = look(day_map(with_light(0.047, 0.029, 0.009, 0.006), mud=[(*BLOOM, 1.5)])).finds        # 22 August 2025
+    assert find.kind == "muddy_water"
 
 
 def test_mud_is_not_called_algae():
@@ -78,7 +97,7 @@ def test_mud_counts_only_where_the_water_is_normally_clear():
     found = day_map(mud=[(slice(None), slice(None), 0.9), (*BLOOM, 2.0)])
     assert look(found, level=muddy).finds == []
     assert look(found).finds
-    algae = day_map(mud=[(slice(None), slice(None), 0.9)], chlorophyll=[(*BLOOM, 1.5)])
+    algae = day_map(with_light(0.028, 0.039, 0.021, 0.012), mud=[(slice(None), slice(None), 0.9)], chlorophyll=[(*BLOOM, 1.5)])
     assert [find.kind for find in look(algae, level=muddy).finds] == ["algae"]
 
 

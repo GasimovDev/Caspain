@@ -31,7 +31,7 @@ def api(client, db, monkeypatch):
                                       sea_area_km2=5000.0)], source)
         db.image_read(db.claim_image(NOW, source=source), SavedFile(f"{source}/{name}.tif", "ab" * 32, 9000), 8.5,
                       CheckResult("possible_slicks" if finds else "nothing_found", 0.8, {"clouds_or_shore": 0.2}, None, None, None,
-                                  "colour-map-1", list(finds)), NOW)
+                                  "colour-map-2", list(finds)), NOW)
         return db.patches_of(name)[0]["patch_id"] if finds else None
 
     def say(number, answer, **more):
@@ -84,5 +84,5 @@ def test_health_says_which_ai_runs_and_how_fresh_the_data_is(api, db):
     assert health["photos"] == {"status": "on", **nothing}
     assert health["maps"]["status"] == "on"
     assert datetime.fromisoformat(health["maps"]["last_captured_at"]) == NOW - timedelta(hours=5)
-    assert list(health["active_models"].values())[:3] == ["radar-net-1", "photo-net-1", "colour-map-1"]
+    assert list(health["active_models"].values())[:3] == ["radar-net-1", "photo-net-1", "colour-map-2"]
     assert health["images"]["last_stored"] is None

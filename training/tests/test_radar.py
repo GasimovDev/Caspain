@@ -19,6 +19,12 @@ def test_the_images_are_halved_by_power_and_vv_comes_first():
     assert np.isnan(small[0, 1, 1])
 
 
+def test_an_image_of_another_height_is_cut_or_filled():
+    high, low = np.ones((2, 537, 512), np.float16), np.ones((2, 511, 512), np.float16)
+    assert images.square(high).shape == (2, 512, 512) and (images.square(high) == 1).all()
+    assert np.isnan(images.square(low)[:, 511]).all() and (images.square(low)[:, :511] == 1).all()
+
+
 def square(row, side):
     marked = np.zeros((256, 256), bool)
     marked[row:row + side, 20:20 + side] = True

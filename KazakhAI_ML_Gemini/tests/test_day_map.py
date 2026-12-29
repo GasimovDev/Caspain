@@ -27,7 +27,8 @@ def measured(**changes):
     chlorophyll, mud = np.full((SIDE, SIDE), 0.3, "float32"), np.full((SIDE, SIDE), 0.2, "float32")
     chlorophyll[BLOOM], mud[PLUME] = 1.5, 1.4
     red = np.where(mud >= 0.9, 0.03, 0.002)
-    light = np.stack([red, red + np.where(chlorophyll >= 0.9, 0.006, 0), np.full(red.shape, 0.001), np.full(red.shape, 0.001)])
+    edge = np.where(mud >= 0.9, 0.018, 0.002) + np.where(chlorophyll >= 0.9, 0.004, 0)
+    light = np.stack([red, edge, np.full(red.shape, 0.001), np.full(red.shape, 0.001)])
     found = DayMap(DAY, datetime(2026, 7, 15, 6, 41, tzinfo=UTC), chlorophyll, mud, light, BOUNDS, 500, 7.5)
     return replace(found, **changes)
 
@@ -76,7 +77,7 @@ def test_a_day_with_a_bloom_and_a_plume(service, tmp_path):
     assert service.asked == [("colour", DAY), ("heat", DAY)]
     assert read.units_spent == 8.5 and read.captured_at == datetime(2026, 7, 15, 6, 41, tzinfo=UTC)
     found = read.found
-    assert (found.result, found.detector) == ("possible_slicks", "colour-map-1")
+    assert (found.result, found.detector) == ("possible_slicks", "colour-map-2")
     assert found.checkable_share > 0.9 and found.left_out == {"clouds_or_shore": pytest.approx(1 - found.checkable_share, abs=0.002)}
     plume, bloom = found.patches            # the larger one first
     assert (plume.likely_type, bloom.likely_type) == ("muddy_water", "algae")

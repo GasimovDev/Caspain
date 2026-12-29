@@ -71,12 +71,15 @@ def was_tested_on(platform: str) -> bool:
 
 
 def find_patches(brightness: np.ndarray, sea: np.ndarray, near_shore: np.ndarray, wind_ms: np.ndarray,
-                 ice_share: np.ndarray, transform: Affine, calm_db: Optional[float] = CALM_DB) -> Detection:
+                 ice_share: np.ndarray, transform: Affine, calm_db: Optional[float] = CALM_DB,
+                 chance: Optional[np.ndarray] = None, chance_from: float = 0.5) -> Detection:
     """Looks through one image.
 
     `brightness` and `sea` come from `brightness_of`. The other three are on the same grid of 80 m,
     and `transform` is the place of the 40 m grid of the image, which starts at the same corner.
     Sea darker than `calm_db` is calm water. With None only the share of normal sea decides about that.
+    `chance` is what a trained network says about each point, from 0 to 1. Then the patches are the places
+    with at least `chance_from`, and the rules only say where nobody can judge.
     """
     if not sea.any():
         return Detection([], 0.0, {reason: 0.0 for reason in ("shore", "ice", "wind", "calm_water")}, 0.0, 0.0)
@@ -90,7 +93,8 @@ def find_patches(brightness: np.ndarray, sea: np.ndarray, near_shore: np.ndarray
     wind = (wind_ms < WIND_MS[0]) | (wind_ms > WIND_MS[1])
     usable = sea & ~shore & ~ice & ~wind & ~calm
 
-    patches, among_calm, beside_land = _outline(darkness, sea, usable, wind_ms, transform)
+    dark = darkness > EDGE_DB if chance is None else sea & (chance >= chance_from)
+    patches, among_calm, beside_land = _outline(darkness, dark, chance, sea, usable, wind_ms, transform)
     calm |= among_calm
     shore = shore | beside_land
 
@@ -148,10 +152,9 @@ def _compare_with_surroundings(brightness: np.ndarray, sea: np.ndarray) -> Tuple
     return np.where(sea, darker, 0), surroundings, share
 
 
-def _outline(darkness: np.ndarray, sea: np.ndarray, usable: np.ndarray, wind_ms: np.ndarray,
-             transform: Affine) -> Tuple[List[Patch], np.ndarray, np.ndarray]:
+def _outline(darkness: np.ndarray, dark: np.ndarray, chance: Optional[np.ndarray], sea: np.ndarray, usable: np.ndarray,
+             wind_ms: np.ndarray, transform: Affine) -> Tuple[List[Patch], np.ndarray, np.ndarray]:
     """The patches, and where dark places were taken for calm water or for the shore of new land."""
-    dark = darkness > EDGE_DB
     numbers, count = ndimage.label(dark, np.ones((3, 3)))
     calm, shore = np.zeros(sea.shape, bool), np.zeros(sea.shape, bool)
     if not count:
@@ -160,7 +163,7 @@ def _outline(darkness: np.ndarray, sea: np.ndarray, usable: np.ndarray, wind_ms:
     points, good, core = (np.bincount(numbers[where], minlength=count + 1)
                           for where in (dark, usable & dark, darkness > CORE_DB))
     area = points * KM2
-    possible = (area >= SMALLEST_KM2) & (core > 0)
+    possible = (area >= SMALLEST_KM2) & ((core > 0) | (chance is not None))
     judged = 2 * good >= points
     calm |= (possible & ~judged)[numbers]       # not even the rest of such a place can be judged
 
@@ -172,24 +175,25 @@ def _outline(darkness: np.ndarray, sea: np.ndarray, usable: np.ndarray, wind_ms:
         others = sea[wide] & (numbers[wide] != number)
         dark_around = float((dark[wide] & others).sum() / max(1, others.sum()))
         width_km = 2 * float(ndimage.distance_transform_edt(np.pad(own, 1)).max()) * STEP_M / 1000
-        if area[number] > LARGEST_KM2 or width_km > WIDEST_KM or dark_around > DARK_AROUND:
+        if chance is None and (area[number] > LARGEST_KM2 or width_km > WIDEST_KM or dark_around > DARK_AROUND):
             calm[place] |= own
             continue
         if _land_beside(numbers[wide] == number, sea[wide] & (darkness[wide] < -LAND_DB)):
             shore[place] |= own
             continue
         contrast = float(darkness[place][own].mean())
-        if contrast < MEAN_DB:
+        if chance is None and contrast < MEAN_DB:
             continue
 
         length_km = float(np.hypot(*own.shape)) * STEP_M / 1000
         wind = float(wind_ms[place][own].mean())
+        score = (_score(contrast, dark_around, length_km / width_km, wind, float(area[number])) if chance is None
+                 else round(100 * float(chance[place][own].mean())))
         corner = transform @ Affine.translation(2 * place[1].start, 2 * place[0].start) @ Affine.scale(2)
         rows, columns = np.nonzero(own)
         patches.append(Patch(
             outline=_polygons(own, corner), centre=corner @ (columns.mean() + 0.5, rows.mean() + 0.5),
-            area_km2=float(area[number]), length_km=length_km, contrast_db=contrast, wind_ms=wind,
-            score=_score(contrast, dark_around, length_km / width_km, wind, float(area[number]))))
+            area_km2=float(area[number]), length_km=length_km, contrast_db=contrast, wind_ms=wind, score=score))
     return patches, calm, shore
 
 

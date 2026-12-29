@@ -13,6 +13,7 @@ from rasterio.warp import transform
 import src.detection.check as check_module
 from src.detection.check import CheckError, check_image
 from src.detection.conditions import Conditions, WeatherNotReady
+from src.detection.network import Network
 from src.images import files
 
 # Open sea on the grid of the images, 60 km west of Aktau.
@@ -25,7 +26,7 @@ class Stored:
         self.folder, self.wind, self.ice, self.asked = folder, 6.0, 0.0, []
         self.db = np.full((40 * KM, 40 * KM), -18.0)
 
-    def save(self, resolution=40, bands=2, valid_share=1.0):
+    def save(self, resolution=40, bands=2, valid_share=1.0, vh_db=None):
         grain = 10 * np.log10(np.random.default_rng(1).gamma(14, 1 / 14, self.db.shape))
         level = np.round((self.db + grain + 60) * 500).astype(np.uint16)
         path = self.folder / "image.tif"
@@ -33,7 +34,8 @@ class Stored:
                            dtype="uint16", crs="EPSG:32639", nodata=0,
                            transform=Affine(resolution, 0, LEFT, 0, -resolution, TOP)) as out:
             for band in range(1, bands + 1):
-                out.write(level if band == 1 else np.zeros_like(level), band)
+                out.write(level if band == 1 else np.zeros_like(level) if vh_db is None else
+                          np.full_like(level, round((vh_db + 60) * 500)), band)
         saved = files.save(path, "radar/2025/08/image.tif")
         return {"image_id": "A", "platform": "sentinel-1a", "noise_db": None, "captured_at": CAPTURED, "file_key": saved.key, "file_sha256": saved.sha256,
                 "valid_share": valid_share}
@@ -185,3 +187,40 @@ def test_largest_image_fits_in_the_server(stored):
     assert done.returncode == 0, done.stderr
     megabytes, seconds, longest = map(float, done.stdout.split())
     assert megabytes < 700 and seconds < 60 and longest > 92, done.stdout
+
+
+class Marks:
+    """Stands in for the network: it takes a square of 3 km for oil."""
+    def __init__(self, monkeypatch):
+        self.images = []
+        network = Network("radar-net-9", ("oil",), {"oil_from": "0.6"}, None)
+        monkeypatch.setattr(check_module, "load", {"radar": network}.get)
+        monkeypatch.setattr(check_module, "run", self.run)
+    def run(self, network, image, seen):
+        self.images.append(image)
+        chance = np.where(seen, 0.1, np.nan).astype(np.float32)
+        chance[125:163, 125:163] = 0.8
+        return chance[None]
+
+def test_the_network_looks_at_both_bands_of_sentinel_1(stored, monkeypatch):
+    marks = Marks(monkeypatch)
+    stored.db[30 * KM:38 * KM, 20 * KM:21 * KM] -= 5                        # the rules would take this line
+    found = check_image(stored.save(vh_db=-27))
+    assert found.detector == "radar-net-9" and found.result == "possible_slicks"
+    (slick,) = found.patches
+    assert slick.score == 80 and slick.area_km2 == pytest.approx(9.2, abs=0.2)
+    (image,) = marks.images
+    assert image.shape == (2, 500, 500) and image.dtype == np.float32
+    assert image[0, 100, 100] == pytest.approx(-18, abs=2) and image[1, 100, 100] == pytest.approx(-27, abs=0.1)
+
+@pytest.mark.parametrize("change, options", [({"platform": "iceye"}, {"vh_db": -27}), ({}, {}), ({}, {"bands": 1})])
+def test_other_images_are_left_to_the_rules(stored, monkeypatch, change, options):
+    """The network has only learned from images of Sentinel-1 with both bands."""
+    marks = Marks(monkeypatch)
+    stored.db[10 * KM:30 * KM, 20 * KM:21 * KM] -= 5
+    found = check_image({**stored.save(**options), **change})
+    assert found.detector == "dark-patch-3" and len(found.patches) == 1 and not marks.images
+
+def test_without_a_usable_network_the_rules_look(stored, monkeypatch):
+    monkeypatch.setattr(check_module, "load", {}.get)
+    assert check_image(stored.save(vh_db=-27)).detector == "dark-patch-3"

@@ -56,6 +56,14 @@ def test_two_that_disagree_make_it_unknown(source):
     assert "do not agree" in kind.reasons[-1]
 
 
+@pytest.mark.parametrize("source", ["radar", "map"])
+def test_algae_in_muddy_water_are_algae(source):
+    """The mouth of the Volga is always muddy. A photo shows that, and only the map measures the chlorophyll in it."""
+    kind = likely_type(source, photo(muddy_water=0.96), sea_map(algae=0.9, chlorophyll=(22.0, 3.8)))
+    assert (kind.type, kind.confidence) == ("algae", "medium")
+    assert kind.reasons[-1] == "Algae grow in muddy water too, so the photo and the map can both be right."
+
+
 def test_clean_water_and_normal_values_are_told_too():
     kind = likely_type("radar", photo(water=0.95), sea_map())
     assert (kind.type, kind.confidence) == ("oil", "low")

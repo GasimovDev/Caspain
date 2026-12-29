@@ -3,7 +3,7 @@ Finds places in a daily map with far more chlorophyll or mud than is normal ther
 
 No training is needed, because both are measured. What is normal comes from `normal_maps.tif`,
 made by training/maps/normal.py from the maps of 2025 and 2026. The numbers below were chosen on
-2025 and tested on 2026, see docs/superpowers/plans/2026-12-29-pollution-ai.md.
+2025 and 2026 and tested on 2024, see docs/superpowers/plans/2026-12-29-pollution-ai.md.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from scipy import ndimage
 from src.area.area import FOLDER as AREA_FOLDER
 from src.images.ocean_colour import STEP_M, DayMap, map_bounds
 
-DETECTOR = "colour-map-1"           # change it with any number below, results keep this name
+DETECTOR = "colour-map-2"           # change it with any number below, results keep this name
 
 CLOUD_MARGIN = 3                    # pixels of 500 m around everything that was not seen
 SHORE_MARGIN_M = 1000               # the bottom and the land shine through there
@@ -39,7 +39,10 @@ LEAST_AROUND = 0.9                  # the map must have seen this share of the s
 BRIGHTEST_WATER = 0.04              # at 865 nm. Even the muddiest water stays under it, clouds do not
 LEAST_RED = 0.008                   # at 665 nm, for 10 g/m3 of mud or more
 LEAST_PEAK = 0.002                  # at 709 nm above its neighbours, for 10 mg/m3 of chlorophyll or more
-ALGAE_GREEN = 0.9                   # light at 709 nm compared with red. Blooms have more than 1, mud about 0.7
+# The colour must fit the kind: light at 709 nm compared with red. On 32 days with finds that were compared with
+# photos, mud had 0.5 to 0.7, blooms 1.4 to 2.4, and clouds, haze and very thick mud 0.9 to 1.1.
+LEAST_FOR_ALGAE = 1.2
+MOST_FOR_MUD = 0.8
 
 NORMAL_FILE = Path(__file__).resolve().parent / "normal_maps.tif"
 
@@ -117,7 +120,8 @@ def find_unusual(found: DayMap, normal: Normal, sea: np.ndarray) -> MapResult:
         needed = np.maximum(SPREADS * usual[name + "_spread"], np.log10(LEAST_TIMES))
         above[kind] = np.where(seen & (excess >= needed) & (level >= np.log10(LEAST[kind])), excess / needed, 0), level, excess
     red, edge = found.light[:2]
-    above["algae"][0][~(edge >= ALGAE_GREEN * red)] = 0
+    above["algae"][0][~(edge >= LEAST_FOR_ALGAE * red)] = 0
+    above["muddy_water"][0][~(edge <= MOST_FOR_MUD * red)] = 0
     above["muddy_water"][0][~(usual["mud"] <= np.log10(CLEAR_WATER))] = 0
     # Where both are high, the one that stands out more gives the name.
     algae = above["algae"][0] > above["muddy_water"][0]

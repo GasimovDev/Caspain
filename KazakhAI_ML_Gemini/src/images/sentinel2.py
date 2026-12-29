@@ -28,7 +28,7 @@ from rasterio.windows import from_bounds
 from rasterio.warp import transform_geom
 from scipy import ndimage
 
-from src.area.area import CRS, GRID_M, sea_mask
+from src.area.area import CRS, GRID_M, READ_CACHE, sea_mask
 from src.images.catalogue import CatalogueImage
 
 logger = logging.getLogger("Photos")
@@ -46,6 +46,8 @@ SCATTERED = (0.236, 0.155, 0.0900, 0.0449, 0.0355, 0.0288, 0.0236, 0.0184, 0.015
 OZONE = (0.001, 0.006, 0.031, 0.018, 0.006, 0.003, 0.002, 0.001, 0.0, 0.0, 0.0)
 WATER = 1.34                    # refractive index
 SQUARE_M = 100_000
+HIGH_CLOUDS = "B10"             # this band sees only high clouds, because the damp air below them swallows its light
+HIGH_CLOUD = 0.001              # so much above the background. Oil films stay under 0.0005, thin clouds have 0.001 to 0.006
 CLOUD_MARGIN_M = 200            # the edge of a cloud is thin and its mask is rough
 
 NAME = re.compile(r"(S2[A-Z])_MSIL1C_(\d{8}T\d{6})_N(\d{4})_R(\d{3})_T(\d{2}[A-Z]{3})_(\d{8}T\d{6})")
@@ -286,10 +288,22 @@ def _fetch(session: Any, url: str, target: Path) -> None:
             file.write(block)
 
 
+def _close_to(places: np.ndarray, pixels: float, strip: int = 500) -> np.ndarray:
+    """What lies within this distance of the places. In strips, because the distances of a whole photo need much memory."""
+    result, margin = np.zeros_like(places), math.ceil(pixels)
+    for top in range(0, len(places), strip):
+        above = max(0, top - margin)
+        part = places[above:top + strip + margin]
+        if part.any():
+            near = ndimage.distance_transform_edt(~part) <= pixels
+            result[top:top + strip] = near[top - above:top - above + strip]
+    return result
+
+
 def _layer(path: str, bounds: Bounds, step_m: int, band: int = 1, how: Resampling = Resampling.average) -> np.ndarray:
     """One layer on the asked grid. 0 outside the file."""
     height, width = round((bounds[3] - bounds[1]) / step_m), round((bounds[2] - bounds[0]) / step_m)
-    with rasterio.open(path, driver="JP2OpenJPEG") as file:
+    with rasterio.Env(GDAL_CACHEMAX=READ_CACHE), rasterio.open(path, driver="JP2OpenJPEG") as file:
         inside = (max(bounds[0], file.bounds.left), max(bounds[1], file.bounds.bottom),
                   min(bounds[2], file.bounds.right), min(bounds[3], file.bounds.top))
         result = np.zeros((height, width), dtype=np.float32)
@@ -339,11 +353,15 @@ def read_photo(scene: Scene, details: Details, bounds: Bounds, folder: Optional[
         clear = np.ones(shape[1:], bool)
         for band in range(len(BANDS)):
             clear &= stored[band] > 0
+        cloud = np.zeros_like(clear)
         if masks:
-            opaque, thin = read(masks[0], (1, 2), Resampling.nearest)
-            cloud = (opaque > 0) | (thin > 0)
-            if cloud.any():
-                clear &= ndimage.distance_transform_edt(~cloud).astype(np.float32) * step_m > CLOUD_MARGIN_M
+            for layer in read(masks[0], (1, 2), Resampling.nearest):
+                cloud |= layer > 0
+        if HIGH_CLOUDS in images:
+            high = read(images[HIGH_CLOUDS], (1,), Resampling.nearest)[0]
+            if (high > 0).any():
+                cloud |= high > np.percentile(high[high > 0], 5) + HIGH_CLOUD * 10000
+        clear &= ~_close_to(cloud, CLOUD_MARGIN_M / step_m)
     except rasterio.errors.RasterioError as exc:
         raise PhotoError(f"{scene.photo_id} cannot be read ({type(exc).__name__}).") from exc
     return Photo(stored, clear, bounds, step_m, scene, details)

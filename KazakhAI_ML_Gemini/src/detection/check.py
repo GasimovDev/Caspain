@@ -13,19 +13,21 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional
 
+import numpy as np
 import rasterio
 from rasterio.errors import RasterioError
 from rasterio.warp import transform, transform_geom
 
-from src.area.area import CRS, GRID_M, near_shore
+from src.area.area import CRS, GRID_M, READ_CACHE, near_shore
 from src.detection.conditions import conditions_at
-from src.detection.detector import CALM_DB, DETECTOR, STEP_M, Patch, brightness_of, find_patches, was_tested_on
+from src.detection.detector import CALM_DB, DETECTOR, STEP_M, Patch, brightness_of, find_patches, halve, was_tested_on
 from src.detection.kind import UNKNOWN, likely_type
+from src.detection.network import Network, load, run
 from src.detection.picture import draw
 from src.images import files
 
 LEAST_CHECKABLE = 0.5       # of the watched sea in the image's outline, to say that nothing was found
-GDAL_CACHE_MB = 32          # it would take 5% of the server's memory
+MOST_OF_BOTH = 0.95         # of the sea must be in both bands of an image for the network
 
 
 class CheckError(RuntimeError):
@@ -69,11 +71,14 @@ def check_image(image: Dict[str, Any]) -> CheckResult:
     conditions = conditions_at(image["captured_at"])
     with _opened(image) as file:
         bounds = tuple(file.bounds)
+        network = load("radar") if was_tested_on(image["platform"]) and file.count == 2 else None
+        chance = _look(file, network) if network else None
         brightness, sea = brightness_of(file.read(1))
         wind_ms, ice_share = conditions.on_grid(bounds, STEP_M)
         # Below this brightness the satellite sees no waves. Of others we know it only if their owner says it.
         calm_db = CALM_DB if was_tested_on(image["platform"]) else image["noise_db"]
-        found = find_patches(brightness, sea, near_shore(bounds, STEP_M), wind_ms, ice_share, file.transform, calm_db)
+        found = find_patches(brightness, sea, near_shore(bounds, STEP_M), wind_ms, ice_share, file.transform, calm_db,
+                             *() if chance is None else (chance, float(network.notes["oil_from"])))
         del brightness, sea, wind_ms, ice_share
         patches = _on_the_map(file, found.patches)
 
@@ -88,7 +93,23 @@ def check_image(image: Dict[str, Any]) -> CheckResult:
     return CheckResult(
         result=result, checkable_share=checkable, left_out={**left_out, "no_data": round(1 - with_data, 3)},
         wind_low_ms=round(found.wind_low_ms, 1), wind_high_ms=round(found.wind_high_ms, 1),
-        weather_source=conditions.source, detector=DETECTOR, patches=patches)
+        weather_source=conditions.source, detector=DETECTOR if chance is None else network.name, patches=patches)
+
+
+def _look(file: rasterio.DatasetReader, network: Network) -> Optional[np.ndarray]:
+    """How likely the network takes each point of 80 m for oil. None if the second band is missing in much of the image,
+    because the network has only learned from images with both."""
+    db, seen = None, None
+    for band in (1, 2):
+        power, known = halve(file.read(band))
+        if db is None:
+            db, seen = np.empty((2, *power.shape), np.float32), known
+        elif (known & seen).sum() < MOST_OF_BOTH * seen.sum():
+            return None
+        db[band - 1] = 10 * np.log10(np.maximum(power, 1e-6))
+        db[band - 1][~known] = np.median(db[band - 1][known]) if known.any() else -22
+        seen &= known
+    return np.nan_to_num(run(network, db, seen)[0], copy=False)
 
 
 @contextmanager
@@ -101,7 +122,7 @@ def _opened(image: Dict[str, Any]) -> Iterator[rasterio.DatasetReader]:
         if hashlib.file_digest(copy, "sha256").hexdigest() != image["file_sha256"]:
             raise CheckError("The stored file has changed since it was downloaded.")
         try:
-            with rasterio.Env(GDAL_CACHEMAX=GDAL_CACHE_MB), rasterio.open(copy.name) as file:
+            with rasterio.Env(GDAL_CACHEMAX=READ_CACHE), rasterio.open(copy.name) as file:
                 if file.crs != CRS or file.res != (GRID_M, GRID_M) or file.dtypes[0] != "uint16":
                     raise CheckError(f"The stored file is not on the grid of {GRID_M} m.")
                 yield file

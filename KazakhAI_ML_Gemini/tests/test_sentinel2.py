@@ -1,10 +1,13 @@
 import math
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
+from scipy import ndimage
 
 from src.images import sentinel2
 from src.area.area import sea_mask
@@ -181,6 +184,21 @@ def test_reading_puts_every_band_on_one_grid(archive, tmp_path, monkeypatch, fet
     assert photo.clear[cloud_row - 14, cloud_column + 5]
 
 
+def test_thin_high_clouds_are_not_clear(archive, tmp_path):
+    """Band 10 sees only high clouds. The cloud mask of the archive misses the thin ones, and the network took them for oil."""
+    high = np.full((40, 40), 1012, "uint16")                                # 0.0012 is the background of this photo
+    high[20:25, 20:25] = 1030
+    high[:, :10] = 0
+    high[30, 15] = 1016                                                     # not enough to be a cloud
+    archive.files[GRANULE + "IMG_DATA/T39TVE_20260713T072619_B10.jp2"] = picture(tmp_path, high, 60)
+    scene = scene_from(NAME)
+    bounds = (399960, 4500000 - 2400, 399960 + 2400, 4500000)
+    clear = read_photo(scene, read_details(scene, archive), bounds, tmp_path, session=archive).clear
+    assert not clear[60:75, 60:75].any() and not clear[52, 65]              # and 160 m around it
+    assert clear[40, 65] and clear[91, 46]
+    assert not list(tmp_path.glob("*.jp2"))
+
+
 def test_a_photo_with_a_missing_band_is_refused(archive):
     del archive.files[GRANULE + "IMG_DATA/T39TVE_20260713T072619_B11.jp2"]
     details = read_details(scene_from(NAME), archive)
@@ -214,3 +232,31 @@ def test_photos_are_listed_with_their_place(archive, monkeypatch):
     assert min(lon for lon, _ in ring) == pytest.approx(50.29, abs=0.01) and photo.sea_area_km2 > 1000
     assert list_photos(day.replace(day=14), day.replace(day=15), archive) == []
     sentinel2._place.cache_clear()
+
+
+def test_reading_does_not_take_a_share_of_the_servers_memory(archive, tmp_path, monkeypatch):
+    limits, opened = [], rasterio.open
+
+    def watched(*args, **options):
+        limits.append(rasterio.env.getenv().get("GDAL_CACHEMAX"))
+        return opened(*args, **options)
+
+    monkeypatch.setattr(sentinel2.rasterio, "open", watched)
+    scene = scene_from(NAME)
+    read_photo(scene, read_details(scene, archive), (400000, 4499000, 401000, 4500000), tmp_path, session=archive)
+    assert limits and all(1e6 < limit < 64e6 for limit in limits)         # rasterio counts bytes: 32 is no cache at all
+
+
+@pytest.mark.parametrize("strip", [7, 40, 1000])
+def test_the_margin_of_clouds_does_not_depend_on_the_strips(strip):
+    cloud = np.random.default_rng(1).random((90, 70)) > 0.997
+    cloud[40:43, 20:30] = True
+    whole = ndimage.distance_transform_edt(~cloud) <= 10
+    assert (sentinel2._close_to(cloud, 10, strip) == whole).all()
+    assert not sentinel2._close_to(np.zeros((9, 9), bool), 10, strip).any()
+
+
+def test_no_other_file_reader_has_a_limit_in_megabytes():
+    sources = [path.read_text(encoding="utf-8") for path in (Path(sentinel2.__file__).parents[1]).rglob("*.py")]
+    limits = [found for text in sources for found in re.findall(r"GDAL_CACHEMAX=([\w.]+)", text)]
+    assert len(limits) >= 3 and set(limits) == {"READ_CACHE"}

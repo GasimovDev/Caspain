@@ -253,7 +253,7 @@ state of the radar images and of the worker. `background_scheduler.status` is `"
   "active_models": {
     "slick_detection": "dark-patch-3",               // name and version of the method for radar images
     "photo_detection": "photo-net-1",                // the trained network for photos, or not_available
-    "map_detection": "colour-map-1",                 // the method for daily maps, or not_available
+    "map_detection": "colour-map-2",                 // the method for daily maps, or not_available
     "drift_forecast": "not_available",
     "cleanup_priority": "not_available"
   },

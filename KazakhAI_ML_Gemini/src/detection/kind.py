@@ -65,6 +65,9 @@ def likely_type(source: str, photo: Optional[PhotoView] = None, colour_map: Opti
     if colour_map and colour_map.seen_share >= ENOUGH_SEEN:
         reasons += _measured(colour_map, by_map)
 
+    if (by_photo, by_map) == (MUD, ALGAE):
+        reasons.append("Algae grow in muddy water too, so the photo and the map can both be right.")
+        return Kind(ALGAE, "medium", reasons)
     if by_photo and by_map and by_photo != by_map:
         reasons.append("The photo and the map do not agree, so the type is not clear.")
         return Kind(UNKNOWN, None, reasons)
