@@ -106,6 +106,7 @@ Press **Deploy**, wait a few minutes and open `https://<your address>/api/v1/hea
 | `maps.status`, `maps.last_captured_at` | `on`, and yesterday or today | `off` means that `MAPS` is `off` or that the Copernicus login is missing. The map of a day is fetched after 12:00 UTC. |
 | `database_counts.checks_waiting` | Goes down to 0 | The search for possible slicks waits for the wind, which comes a few hours after the image at the latest. `/api/v1/images` gives the reason for each image. |
 | `database_counts.checks_failed` | 0 | These images could not be looked through. `/api/v1/images?result=failed` says why. Step 7 tries them again. |
+| `forecasts.waiting` | 0. A forecast is ready some minutes after a reviewer has said "oil" | The worker's log says why. The most common reason is that NOAA's weather service is away for a while. The worker tries again after 30 minutes. |
 | `reviewing.status` | `ready` after step 8 | The `api` log says what is wrong with `REVIEWER_KEYS`. |
 | `database_counts.weather_records` | Above 0 | The weather service cannot be reached. Read the worker's logs. |
 
@@ -180,6 +181,9 @@ To take a key away, delete that part from the setting and deploy again. The answ
 
 If a slick has several pieces, answer the first one, copy the `incident_id` from the reply, and send it with the
 others: `{"answer": "oil", "incident_id": "SLICK-20261228-17"}`.
+
+An answer of `oil` starts the forecast. After some minutes, `/api/v1/incidents/<incident_id>` has the criticality
+(`priority_score`), and `/api/v1/incidents/<incident_id>/forecast?days=3` says where the oil can go.
 
 **How to correct an answer**
 

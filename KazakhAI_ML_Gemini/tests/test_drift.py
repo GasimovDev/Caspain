@@ -113,11 +113,14 @@ def test_nothing_jumps_over_a_spit_of_one_square():
     assert np.array_equal(result.x[4][stopped], result.x[-1][stopped])
 
 
-def test_no_oil_crosses_the_absheron_peninsula():
-    result = run([square(*at(49.85, 40.80), 5000)], wind(north=-12), whole_coast())
-    longitude, latitude = (np.array(v) for v in transform("EPSG:32639", "EPSG:4326", result.x[-1].ravel(), result.y[-1].ravel()))
+@pytest.mark.parametrize("longitude, latitude, inland, shore", [
+    (49.85, 40.80, lambda x: x < 50.2, 40.45),      # Absheron
+    (50.75, 44.85, lambda x: x > 50.4, 44.45)])     # Tupkaragan
+def test_no_oil_crosses_a_peninsula(longitude, latitude, inland, shore):
+    result = run([square(*at(longitude, latitude), 5000)], wind(north=-12), whole_coast())
+    x, y = (np.array(v) for v in transform("EPSG:32639", "EPSG:4326", result.x[-1].ravel(), result.y[-1].ravel()))
     assert result.landed.mean() > 0.9
-    assert latitude[longitude < 50.2].min() > 40.45
+    assert y[inland(x)].min() > shore
 
 
 def test_a_slick_that_touches_the_shore_starts_from_the_sea_beside_it():

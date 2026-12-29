@@ -6,6 +6,35 @@ After this step, every confirmed oil slick gets a forecast for the next 1, 2, 3 
 
 It is step 5 of the approved [Caspian backend design](../specs/2026-12-28-caspian-backend-design.md). You approved it on 30 December 2026 and added a 7-day view. This text has both.
 
+## Result
+
+Built on 30 December 2026 as version 3.6.0. The API now answers where the oil of a confirmed slick can go within 1, 2, 3 or 7 days, and how critical the slick is.
+
+| Claim | Pass mark | Result | Passed? |
+| --- | --- | --- | --- |
+| The physics is right | Within 2 km of OpenDrift after 3 days | At most 0.3 km after 3 days and 0.4 km after 7, from four places with the same wind | Yes |
+| Oil never crosses land | No path crosses land | None around the Absheron and Tupkaragan peninsulas | Yes |
+| The same question gives the same answer | Every number is equal | Equal | Yes |
+| The area is honest | At least 80% of a slick that is seen later is inside | 8 slicks seen twice: 7 lie completely inside, one to 32%. On average 91% | Yes, but mostly for the first 12 hours |
+| The August spill still fits | All of it inside | 96% after 84 hours | **Almost.** The first try said 100% |
+| The dry seabed map is right | 27 of 30 places | 30 of 30. Three of them are reeds, not dry ground | Yes |
+| Each place has a source | All | All 44 | Yes |
+| The live backend can carry it | Under 1 minute and 200 MB | See below | See below |
+
+**The slicks that were seen twice.** I searched 5,271 radar images since 2024 for passes over the same sea within three days, and looked through 866 small pictures. In eight cases the same shape is there again: seven after 12 hours, one after 36 hours. I chose them by their look, before calculating any forecast. In five I am sure that it is the same slick, in three only fairly sure. The one that misses is one of those three. I left out a place at 38.69 N 49.44 E, where a slick is there on every second image, because something leaks there all the time.
+
+In these eight cases the oil moved differently from the wind alone, by 0.11 metres a second towards each side. The forecast allows for 0.1. So that number was right and stays. It was chosen from the August spill, before these slicks were known.
+
+**What this does not show.** The label `not_validated` stays, for four reasons: seven of the eight cases cover only 12 hours, all eight lie south of the area that we watch, nobody confirmed that they are oil, and I judged the shapes myself. The proof run over 14 days will add slicks from our own area.
+
+**What changed while building**
+
+- **Seven days.** You added them. Days 4 to 7 have one step a day and always a warning.
+- **The coast** comes from five months of photos, June to October 2026, because storm water on the flats of the north looked like sea in a single month.
+- **Places:** 44 in all. The port of Prorva is left out, because the sea is more than 3 km away from it now. For the power plant of Aktau the list has its sea water intake. The open map has no outline of the Astrakhan reserve and only a part of the Hazar reserve, so the forecast does not name them.
+- **Areas are only in the forecast addresses.** The list of incidents would have become very large with them.
+- **An old forecast is thrown away at once** when a person changes the incident. For some minutes there is none, and the answer says so.
+
 ## What works today, and what will be new
 
 | | Today | After this step |
@@ -26,7 +55,7 @@ That it is the same slick is my own reading of its shape. Nobody has confirmed i
 
 **Nobody offers currents for the Caspian.** I checked seven sources: four from the ocean models of Copernicus, NOAA and the European weather centre, and three sets of measured currents. Six are empty in the Caspian. The seventh has the same near-zero number everywhere. A [review from 2026](https://www.mdpi.com/2077-1312/14/16/1531) says the same. I also tried a small current model of my own, driven by the wind. It gave 1 to 2 centimetres a second at that place, about a tenth of what was needed, so I leave it out. A [Kazakh study](https://bulletin-geography.kaznu.kz/index.php/1-geo/en/article/view/1622) used a similar, professional model for this spill and also found only a small movement.
 
-**So the forecast says openly what it does not know.** It runs 200 times. Each run gets a slightly different effect of the wind and a different unknown current, mostly between 0 and 0.2 metres a second. The answer is the area where 9 of 10 runs end. In the August test, all of the slick that was seen on 19 August lies inside that area. With wind alone, nothing of it does.
+**So the forecast says openly what it does not know.** It runs 200 times. Each run gets a slightly different effect of the wind and a different unknown current, mostly between 0 and 0.2 metres a second. The answer is the area where 9 of 10 runs end. In the August test, the slick that was seen on 19 August lies inside that area. With wind alone, nothing of it does.
 
 That is a good sign but not yet a proof, because I chose the strength of the unknown current after seeing this spill. The real proof needs other slicks, see “How we prove it”.
 

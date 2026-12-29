@@ -3,12 +3,13 @@
 Backend for finding oil, algae and muddy water in the Caspian Sea on satellite images, letting a person confirm
 them, forecasting where they drift and ranking what to clean up first.
 
-**Current state (3.5.0): it finds pollution and names its likely type.** A worker looks every 30 minutes for new radar images
+**Current state (3.6.0): it finds pollution, names its likely type, and forecasts where oil can go.** A worker looks every 30 minutes for new radar images
 (Sentinel-1) and colour photos (Sentinel-2) of the watched part of the sea, and each afternoon for the map of chlorophyll, mud and
 temperature of the day (Sentinel-3). It outlines places that could be polluted, and says for each whether oil, algae or muddy water
 is most likely, how sure that is, and why. A person looks at the picture of each one and decides. Only that makes an incident.
-The owner of another radar satellite can send images to the API, and they go the same way. Drift forecasts and the cleanup ranking come
-next, and paused panels answer `not_available`. The hackathon demo version is kept as the first commit, [`7ce7362`](https://github.com/GasimovDev/Caspain/tree/7ce73623a7729f465c8324a03fce98d3d988d28d).
+For an incident of oil, the worker then calculates where it can go within 1, 2, 3 or 7 days, which shores and places it could
+reach, and how critical that is from 0 to 100. The owner of another radar satellite can send images to the API, and they go the
+same way. Paused panels answer `not_available`. The hackathon demo version is kept as the first commit, [`7ce7362`](https://github.com/GasimovDev/Caspain/tree/7ce73623a7729f465c8324a03fce98d3d988d28d).
 This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://github.com/Riad374-code/kazakh_backend).
 
 - What we are building and why: [`docs/superpowers/specs/2026-12-28-caspian-backend-design.md`](docs/superpowers/specs/2026-12-28-caspian-backend-design.md)
@@ -18,7 +19,8 @@ This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://git
 - How step 4 was built: [`docs/superpowers/plans/2026-12-28-step-4-human-check.md`](docs/superpowers/plans/2026-12-28-step-4-human-check.md)
 - How another satellite was connected: [`docs/superpowers/plans/2026-12-29-connect-a-satellite.md`](docs/superpowers/plans/2026-12-29-connect-a-satellite.md)
 - How the AI was built, and how good it is: [`docs/superpowers/plans/2026-12-29-pollution-ai.md`](docs/superpowers/plans/2026-12-29-pollution-ai.md)
-- How to train it again: [`training/README.md`](training/README.md)
+- How the forecast and the criticality were built, and how good they are: [`docs/superpowers/plans/2026-12-30-forecast-and-criticality.md`](docs/superpowers/plans/2026-12-30-forecast-and-criticality.md)
+- How to train the AI again: [`training/README.md`](training/README.md)
 - How to connect a satellite: [`docs/connect-a-satellite.md`](docs/connect-a-satellite.md)
 - How to put it online: [`docs/deploy-railway.md`](docs/deploy-railway.md)
 - API contract for the frontend team: [`frontend_integ.md`](frontend_integ.md)
@@ -27,9 +29,9 @@ This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://git
 .
 ├── KazakhAI_ML_Gemini/   → the server that is deployed: two programs, one image
 │   ├── api/              → the API (FastAPI): addresses, key checks, shared responses
-│   ├── src/              → the worker, images, watched area, detector, review rules, storage, weather, risk, drift and priority engines
+│   ├── src/              → the worker, images, watched area, detector, review rules, storage, weather, forecast and criticality
 │   ├── tests/            → automatic tests
-│   └── tools/            → scripts that are run by hand, such as the one that built the sea mask
+│   └── tools/            → scripts that are run by hand, such as the ones that built the maps of the sea and the list of places
 ├── training/             → how the two networks and the maps of what is normal were made. Not part of the server
 ├── pipeline/             → command line tool that downloads and prepares satellite data
 ├── docs/                 → design, build plans, hosting guide and the guide for a satellite's owner
@@ -101,11 +103,38 @@ is a likely one until a person or a water sample confirms it.
   another satellite at the same place within 24 hours. The incident is built from its pieces after every answer, so a
   correction changes it, and without any piece it is `withdrawn`. Its size is that of the pass that saw most of it. What
   the same satellite sees again on a later pass is a new incident.
-- Values that nobody measured, such as toxicity or priority, are `null`.
+- Values that nobody measured, such as toxicity, are `null`.
 
 "Confirmed" means that a person judged the image, not that the water was sampled. The rules are in
 [`src/review.py`](KazakhAI_ML_Gemini/src/review.py), and [step 8 of the hosting guide](docs/deploy-railway.md#8-let-people-judge-the-finds) explains how
 to set up reviewers.
+
+## Where the oil can go
+
+The wind and the currents move oil. The wind comes from NOAA's weather model GFS. Nobody measures the currents of the Caspian, and
+no free model has them. So [`drift.py`](KazakhAI_ML_Gemini/src/forecasting/drift.py) does not draw one track. It calculates 200 runs with 100
+drops of oil each:
+
+- In each run the oil moves with 2 to 4% of the wind, turned 0 to 25 degrees to the right, plus an unknown current of
+  about 0.1 m/s in a random direction. These are the usual values for the open sea.
+- The **likely area** is where half of the runs are, the **possible area** where 9 of 10 are. After 3 days a small slick has a
+  possible area of about 8,000 km². That is honest: without currents nobody can say more.
+- Oil that touches the land stays there. [`coast.tif`](KazakhAI_ML_Gemini/src/forecasting) knows sea, land and **dry seabed**, which is land now but was
+  water at some time since 1984. It is of summer 2026, because the sea falls every year.
+- [`reach.py`](KazakhAI_ML_Gemini/src/forecasting/reach.py) counts how many runs reach each stretch of shore and each of 44 places: ports, terminals, platforms,
+  water intakes and protected areas. [`places.geojson`](KazakhAI_ML_Gemini/src/forecasting/places.geojson) names the source of each one.
+- The first three days are the real forecast. The view of 7 days is rough, and the API sends a warning with it.
+
+The **criticality** goes from 0 to 100. It is the average of five numbers: the size, the distance to the coast, the hours until the
+oil could be at the coast, the same for a place, and how sure the backend was that it is oil. A slick of 25 km² or more is always at
+least `high`. All settings are in one file, [`settings.json`](KazakhAI_ML_Gemini/src/forecasting/settings.json), so experts can change them without touching the code.
+
+The worker calculates again when a person changes an incident, and every 6 hours when NOAA has new wind, for three days. Algae and
+muddy water get no forecast, because the rules above are for oil on the surface.
+
+What it does not know: how thick the oil is, how it evaporates, waves, currents, and what is in the ground of the dry
+seabed. Oil that landed never floats again. The open map has no outline of the Astrakhan reserve and only a part of the Hazar
+reserve. Every answer has the labels `wind_only` and `not_validated`.
 
 ## Images of other satellites
 

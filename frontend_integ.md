@@ -573,7 +573,8 @@ and for how strongly the wind moves the oil, and says what the runs have in comm
   ],
   "shore": [                          // stretches of about 5 km that the oil could reach, the likeliest first
     { "latitude": 43.603, "longitude": 51.222,
-      "dry_seabed": false,            // true where the sea has gone since 1984. Nobody sees there if the ground is polluted
+      "dry_seabed": false,            // true where open sea has gone since 1984. It is dry ground or reeds now, and nobody sees
+                                      // from space if that ground is polluted
       "chance_percent": 39.0,         // share of the runs that bring at least 2% of the oil there within these days
       "first_hour": 10.5 }            // when 1 in 10 runs is there. null if fewer get there within these days
   ],
