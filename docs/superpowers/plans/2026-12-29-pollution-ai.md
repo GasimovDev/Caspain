@@ -87,7 +87,7 @@ The AI is two small neural networks, one for radar and one for photos. A neural 
 
 ## What I need from you
 
-- [ ] Read this plan and tell me if I can start.
+- [x] Read this plan and tell me if I can start. Approved on 29 December 2026, with Oil Rocks added.
 - [ ] Two people for one to two hours each, when I send the 100 Caspian pictures. They answer “right”, “wrong” or “can't tell” in a table. Knowing the Caspian helps, but they need no technical knowledge.
 
 The second point does not hold up the start. Without it, I use my own reading of the pictures, and every result says “not checked by a person”.
@@ -104,7 +104,7 @@ Tell me if you want any of them different.
 | The radar network replaces the rules only if it wins | The rules are proven on the spill of August 2025 | If it loses, radar stays with the rules, and I tell you the numbers |
 | Every type is “likely”, and a person confirms it | On the Caspian, the first model was wrong about oil. The government must not get a guess as a fact | People have more to answer |
 | When the data does not agree, it says “type unknown” | A wrong type is worse than none | Some finds stay without a type |
-| Oil Rocks is used for learning, but we do not watch it | It lies about 15 km outside the area you approved, in Azerbaijan's waters | If you want it watched, tell me. It is a small change and brings more finds |
+| Oil Rocks is watched from now on, with 15 km of sea around it | You chose it when you approved this plan. It lay about 15 km outside the area, in Azerbaijan's waters | More finds for people to judge |
 | Algae and mud only when far above normal for the place and month | The north is always green and muddy. A fixed limit would report it every day | It needs the maps of the past two years, once |
 
 **Running costs.** The maps need about 220 units a month, and the radar about 6,300, of the 10,000 that Copernicus gives for free. The history needs about 260 units, once. Colour photos are free. The networks need about 10 seconds for a radar image and 1 minute for a photo of 100 by 100 km, measured on my machine.
@@ -157,10 +157,10 @@ This part is for the builder. Each task starts with tests that fail, ends with t
 **What the reviewer of the code should look at first**
 
 1. The same place in training and test. Expected: a test that fails if a scene, or a place within 20 km, is in both. Task 1.
-2. A photo that is half clouds, half outside the satellite's track. Expected: no find there, and that part does not count as clean sea. Tasks 4 and 6.
-3. High chlorophyll in one row of pixels beside a cloud. Expected: no find. Task 7.
-4. Radar, photo and map see the same thing on one day. Expected: one incident, and no area counts twice. Task 8.
-5. A network file that is missing or broken. Expected: the worker says so in `/health` and goes on with the rules. Task 5.
+2. A photo that is half clouds, half outside the satellite's track. Expected: no find there, and that part does not count as clean sea. Tasks 5 and 7.
+3. High chlorophyll in one row of pixels beside a cloud. Expected: no find. Task 8.
+4. Radar, photo and map see the same thing on one day. Expected: one incident, and no area counts twice. Task 9.
+5. A network file that is missing or broken. Expected: the worker says so in `/health` and goes on with the rules. Task 6.
 
 ### Task 1: the training images
 
@@ -171,7 +171,15 @@ Files: `training/README.md`, `training/fetch_radar.py`, `training/fetch_photos.p
 - The checksum of every download is compared with the published one.
 - `training/README.md` names the authors and licences.
 
-### Task 2: the Caspian examples
+### Task 2: Oil Rocks in the watched area
+
+Files: `src/area/watch_area.geojson`, `src/area/sea_mask.tif`, `tests/test_area.py`.
+
+- The area grows by a circle of 15 km around Oil Rocks (50.85 E, 40.25 N), joined to the route without a gap.
+- `tools/build_sea_mask.py` builds the sea mask again. Every pixel that was watched before keeps its value.
+- Tests: Oil Rocks is watched and has no shore zone, and an image that covers only its surroundings is accepted.
+
+### Task 3: the Caspian examples
 
 Files: `training/caspian/make_pictures.py`, `training/caspian/labels.csv`.
 
@@ -180,7 +188,7 @@ Files: `training/caspian/make_pictures.py`, `training/caspian/labels.csv`.
 - The answers of the two people go into `labels.csv` with their work names. Where they disagree, the picture is “can't tell” and is not used.
 - A third of the places and days is kept for the exam before anyone trains.
 
-### Task 3: the radar network
+### Task 4: the radar network
 
 Files: `training/radar/train.py`, `training/radar/compare.py`, `src/detection/radar_net.onnx`.
 
@@ -188,7 +196,7 @@ Files: `training/radar/train.py`, `training/radar/compare.py`, `src/detection/ra
 - `compare.py` runs the rules and the network on the same exam images and writes one table. It also covers August 2025 and the 32 counted images.
 - If it wins: `DETECTOR` becomes `radar-net-1`, with the same rules for shore, ice and wind as today. If not, the file is not shipped.
 
-### Task 4: the photo network
+### Task 5: the photo network
 
 Files: `training/photos/train.py`, `training/photos/compare.py`, `src/detection/photo_net.onnx`.
 
@@ -196,14 +204,14 @@ Files: `training/photos/train.py`, `training/photos/compare.py`, `src/detection/
 - It learns from MADOS first, then from the Caspian examples. The tree model of the first try is the mark to beat.
 - `compare.py` gives the scores with and without the Caspian examples, so we see what they bring.
 
-### Task 5: networks in the backend
+### Task 6: networks in the backend
 
 Files: `src/detection/network.py`, `src/detection/check.py`, `requirements-server.txt`, `tests/test_network.py`.
 
 - `load(name) -> Network | None` checks the SHA-256 of the file. `run(network, image) -> ndarray` works in overlapping pieces of 480 pixels.
 - Tests: joined pieces have no visible edges. The result equals that of the training library within 0.01. The largest radar image stays under 800 MB.
 
-### Task 6: photos come in by themselves
+### Task 7: photos come in by themselves
 
 Files: `src/images/sentinel2.py`, `src/worker.py`, `src/storage/migrations/005_types.sql`, `tests/test_sentinel2.py`.
 
@@ -211,7 +219,7 @@ Files: `src/images/sentinel2.py`, `src/worker.py`, `src/storage/migrations/005_t
 - Only the finds and their pictures are kept, not the whole image.
 - `PHOTOS=off` switches it off. A failure here never stops the radar.
 
-### Task 7: chlorophyll, mud and heat every day
+### Task 8: chlorophyll, mud and heat every day
 
 Files: `src/images/ocean_colour.py`, `src/detection/colour_map.py`, `tests/test_colour_map.py`.
 
@@ -220,7 +228,7 @@ Files: `src/images/ocean_colour.py`, `src/detection/colour_map.py`, `tests/test_
 - Normal is the median and spread of the same place and month in the past two years. A find is at least 20 km² and clearly above it. The exact limit is chosen on 2025 and tested on 2026.
 - The same place within a week updates the old find instead of making a new one.
 
-### Task 8: the type of a find
+### Task 9: the type of a find
 
 Files: `src/detection/kind.py`, `src/review.py`, `src/storage/db.py`, `api/app.py`, `tests/test_kind.py`, `tests/test_review.py`.
 
@@ -229,11 +237,11 @@ Files: `src/detection/kind.py`, `src/review.py`, `src/storage/db.py`, `api/app.p
 - The answers `algae` and `muddy_water` build an incident as `oil` does today, with their own `pollution_type`.
 - Tests: a database of version 3.4.0 with finds, answers and incidents is brought up to date and keeps them. Old answers still work.
 
-### Task 9: real run
+### Task 10: real run
 
 - Every row of “How we prove it”. I look at every find on the Caspian images and write down what it looks like.
 
-### Task 10: guides and going live
+### Task 11: guides and going live
 
 Files: `frontend_integ.md`, `README.md`, `docs/deploy-railway.md`, `docs/connect-a-satellite.md`, the design document.
 

@@ -5,7 +5,8 @@ from rasterio.warp import transform
 from src.area.area import GRID_M, near_shore, sea_mask, sea_part, watched_area
 
 SEA = {"10 km off Aktau": (51.03, 43.60), "ferry route": (50.90, 41.90), "Kashagan": (51.90, 46.35),
-       "where the northern and middle parts meet": (50.05, 44.61)}
+       "where the northern and middle parts meet": (50.05, 44.61), "south of Oil Rocks": (50.85, 40.16),
+       "between Oil Rocks and the route": (50.70, 40.30)}
 NOT_SEA = {"Aktau port": (51.21, 43.60), "Baku": (49.87, 40.40), "Buzachi": (51.80, 45.00),
            "Black Sea": (35.00, 43.00), "Iranian waters": (51.00, 37.50)}
 
@@ -84,3 +85,14 @@ def test_platforms_and_edges_in_open_sea_are_not_a_shore(place):
 
 def test_the_shore_zone_covers_an_image_with_an_odd_number_of_pixels():
     assert near_shore((500000, 4700000, 500000 + 41 * 40, 4700000 + 31 * 40), 80).shape == (15, 20)
+
+
+def test_platforms_of_oil_rocks_are_not_a_shore():
+    (x,), (y,) = transform("EPSG:4326", "EPSG:32639", [50.85], [40.25])
+    left, bottom = x // 80 * 80 - 8000, y // 80 * 80 - 8000
+    around = (left, bottom, left + 16000, bottom + 16000)
+    assert sea_mask(around).mean() > 0.5
+    assert not near_shore(around, 80).any()
+
+def test_an_image_of_only_oil_rocks_is_accepted():
+    assert sea_part(box(50.75, 40.15, 50.95, 40.32)).area_km2 > 200

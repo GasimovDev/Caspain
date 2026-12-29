@@ -23,8 +23,8 @@ An image also has to
 - have pixels of **100 m or smaller**. Smaller than 20 m does not help, see [Make a file smaller](#make-a-file-smaller).
 - be **calibrated**, or come with its calibration number.
 - not show more than about 300 km by 300 km of the watched sea at once. Cut a larger one into parts.
-- show at least 25 km² of the sea that the backend watches: the Kazakh part of the Caspian and the route from Kuryk to
-  Baku. The exact outline is in [`watch_area.geojson`](../KazakhAI_ML_Gemini/src/area/watch_area.geojson). GitHub shows
+- show at least 25 km² of the sea that the backend watches: the Kazakh part of the Caspian, the route from Kuryk to
+  Baku, and Oil Rocks. The exact outline is in [`watch_area.geojson`](../KazakhAI_ML_Gemini/src/area/watch_area.geojson). GitHub shows
   it on a map.
 - be from 1 April 2021 or later, because the backend needs the wind at that hour.
 
