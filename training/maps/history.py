@@ -1,7 +1,7 @@
 """
 Fetches a small map of chlorophyll and mud for every third day of 2025 and 2026. They say what is normal.
 
-    python maps/history.py <folder>        needs CDSE_CLIENT_ID and CDSE_CLIENT_SECRET, about 40 units
+    python maps/history.py <folder>        needs CDSE_CLIENT_ID and CDSE_CLIENT_SECRET, about 60 units
 
 Days that are there already are not fetched again.
 """
@@ -34,7 +34,7 @@ def main(folder: Path) -> None:
         except RadarError as exc:                       # some files are missing in the archive of Copernicus
             print(day, "left out:", str(exc)[:80], flush=True)
             return exc.units_spent
-        np.savez_compressed(folder / f"{day}.npz", chlorophyll=found.chlorophyll, mud=found.mud)
+        np.savez_compressed(folder / f"{day}.npz", chlorophyll=found.chlorophyll, mud=found.mud, light=found.light.astype(np.float16))
         time.sleep(1)
         return found.units_spent
 

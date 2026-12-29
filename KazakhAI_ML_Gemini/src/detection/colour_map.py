@@ -31,7 +31,15 @@ SHORE_MARGIN_M = 1000               # the bottom and the land shine through ther
 SPREADS = 3.0                       # so many times the usual spread above normal
 LEAST_TIMES = 3.0                   # and at least so many times the normal value
 LEAST = {"algae": 10.0, "muddy_water": 10.0}    # and at least so much: mg/m3 of chlorophyll, g/m3 of mud
-SMALLEST_KM2 = 20.0
+SMALLEST_KM2 = {"algae": 20.0, "muddy_water": 50.0}
+CLEAR_WATER = 5.0                   # g/m3 of mud. Where more is normal, wind stirs up mud on many days: no find
+AROUND_M = 7500                     # so far around a find
+LEAST_AROUND = 0.9                  # the map must have seen this share of the sea. Otherwise it may be cloud
+# The light must fit the values. In two years of maps, clouds and haze that were taken for water did not:
+BRIGHTEST_WATER = 0.04              # at 865 nm. Even the muddiest water stays under it, clouds do not
+LEAST_RED = 0.008                   # at 665 nm, for 10 g/m3 of mud or more
+LEAST_PEAK = 0.002                  # at 709 nm above its neighbours, for 10 mg/m3 of chlorophyll or more
+ALGAE_GREEN = 0.9                   # light at 709 nm compared with red. Blooms have more than 1, mud about 0.7
 
 NORMAL_FILE = Path(__file__).resolve().parent / "normal_maps.tif"
 
@@ -83,11 +91,19 @@ def normal_of(month: int) -> Normal:
     return Normal(*np.where(stored > 0, stored / np.float32(5000) - 4, np.nan).astype(np.float32))
 
 
+def believable(found: DayMap) -> np.ndarray:
+    """Where a map shows water, and values that fit the light it reflects."""
+    red, edge, near, far = found.light
+    with np.errstate(invalid="ignore"):         # not seen is NaN, and compares as False
+        peak = edge - (red + (near - red) * (708.75 - 665) / (753.75 - 665))
+        return ((far < BRIGHTEST_WATER) & np.isfinite(found.chlorophyll) & np.isfinite(found.mud)
+                & ((found.mud < 1) | (red >= LEAST_RED)) & ((found.chlorophyll < 1) | (peak >= LEAST_PEAK)))
+
+
 def find_unusual(found: DayMap, normal: Normal, sea: np.ndarray) -> MapResult:
     """Looks through one map. `sea` is `watched_sea()`, and `normal` belongs to the month of the map."""
-    seen = np.isfinite(found.chlorophyll) & np.isfinite(found.mud)
-    size = 2 * CLOUD_MARGIN + 1
-    seen = ndimage.minimum_filter(seen, size, mode="nearest")
+    believed = believable(found)
+    seen = ndimage.minimum_filter(believed, 2 * CLOUD_MARGIN + 1, mode="nearest")
     by = found.chlorophyll.shape[0] // normal.chlorophyll.shape[0]
     usual = {name: _finer(getattr(normal, name), by) for name in Normal.__dataclass_fields__}
     seen &= sea & np.isfinite(usual["chlorophyll"]) & np.isfinite(usual["mud"])
@@ -98,12 +114,15 @@ def find_unusual(found: DayMap, normal: Normal, sea: np.ndarray) -> MapResult:
         excess = level - usual[name]
         needed = np.maximum(SPREADS * usual[name + "_spread"], np.log10(LEAST_TIMES))
         above[kind] = np.where(seen & (excess >= needed) & (level >= np.log10(LEAST[kind])), excess / needed, 0), level, excess
+    red, edge = found.light[:2]
+    above["algae"][0][~(edge >= ALGAE_GREEN * red)] = 0
+    above["muddy_water"][0][~(usual["mud"] <= np.log10(CLEAR_WATER))] = 0
     # Where both are high, the one that stands out more gives the name.
     algae = above["algae"][0] > above["muddy_water"][0]
     mud = (above["muddy_water"][0] > 0) & ~algae
     place = Affine.translation(found.bounds[0], found.bounds[3]) @ Affine.scale(found.step_m, -found.step_m)
     finds = [find for kind, where in (("algae", algae), ("muddy_water", mud))
-             for find in _outline(kind, where, *above[kind][1:], place, found.step_m)]
+             for find in _outline(kind, where, *above[kind][1:], believed, sea, place, found.step_m)]
     return MapResult(sorted(finds, key=lambda find: -find.area_km2), float(seen.sum() / max(1, sea.sum())))
 
 
@@ -117,7 +136,8 @@ def _smooth(values: np.ndarray, seen: np.ndarray) -> np.ndarray:
     return np.where(seen, ndimage.median_filter(filled, 3), np.nan)
 
 
-def _outline(kind: str, where: np.ndarray, level: np.ndarray, excess: np.ndarray, place: Affine, step_m: int) -> List[Unusual]:
+def _outline(kind: str, where: np.ndarray, level: np.ndarray, excess: np.ndarray, seen: np.ndarray, sea: np.ndarray,
+             place: Affine, step_m: int) -> List[Unusual]:
     where = ndimage.binary_opening(where, np.ones((3, 3)))              # threads of one or two pixels are noise
     numbers, count = ndimage.label(where, np.ones((3, 3)))
     if not count:
@@ -126,7 +146,7 @@ def _outline(kind: str, where: np.ndarray, level: np.ndarray, excess: np.ndarray
     area = np.bincount(numbers.ravel()) * km2
     finds = []
     for number, box in enumerate(ndimage.find_objects(numbers), 1):
-        if area[number] < SMALLEST_KM2:
+        if area[number] < SMALLEST_KM2[kind] or _seen_around(numbers, number, box, seen, sea, round(AROUND_M / step_m)) < LEAST_AROUND:
             continue
         own = numbers[box] == number
         corner = place @ Affine.translation(box[1].start, box[0].start)
@@ -137,3 +157,10 @@ def _outline(kind: str, where: np.ndarray, level: np.ndarray, excess: np.ndarray
             float(area[number]), float(np.hypot(*own.shape)) * step_m / 1000,
             float(10 ** np.median(level[box][own])), float(10 ** np.median(excess[box][own]))))
     return finds
+
+
+def _seen_around(numbers: np.ndarray, number: int, box: Tuple[slice, slice], seen: np.ndarray, sea: np.ndarray, away: int) -> float:
+    """The share of the watched sea within `away` pixels of a find that the map saw."""
+    wider = tuple(slice(max(0, side.start - away), side.stop + away) for side in box)
+    near = (ndimage.distance_transform_edt(numbers[wider] != number) <= away) & sea[wider]
+    return float(seen[wider][near].mean())

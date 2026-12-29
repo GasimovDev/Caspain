@@ -16,6 +16,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -24,7 +25,11 @@ import rasterio
 import requests
 from rasterio.enums import Resampling
 from rasterio.windows import from_bounds
+from rasterio.warp import transform_geom
 from scipy import ndimage
+
+from src.area.area import CRS, GRID_M, sea_mask
+from src.images.catalogue import CatalogueImage
 
 logger = logging.getLogger("Photos")
 
@@ -40,6 +45,7 @@ BANDS = ("B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B8A", "B11", "
 SCATTERED = (0.236, 0.155, 0.0900, 0.0449, 0.0355, 0.0288, 0.0236, 0.0184, 0.0155, 0.0013, 0.0004)
 OZONE = (0.001, 0.006, 0.031, 0.018, 0.006, 0.003, 0.002, 0.001, 0.0, 0.0, 0.0)
 WATER = 1.34                    # refractive index
+SQUARE_M = 100_000
 CLOUD_MARGIN_M = 200            # the edge of a cloud is thin and its mask is rough
 
 NAME = re.compile(r"(S2[A-Z])_MSIL1C_(\d{8}T\d{6})_N(\d{4})_R(\d{3})_T(\d{2}[A-Z]{3})_(\d{8}T\d{6})")
@@ -96,11 +102,23 @@ class Details:
 
 @dataclass(frozen=True)
 class Photo:
-    bands: np.ndarray           # float32, 11 bands of reflectance. NaN outside the track of the satellite
+    """A part of a scene. With a folder, the numbers lie on the disk, and only what is asked for takes memory."""
+
+    stored: np.ndarray          # uint16, 11 bands as in the archive. 0 is outside the track of the satellite
     clear: np.ndarray           # bool, seen and without cloud
     bounds: Bounds
     step_m: int
+    scene: Scene
     details: Details
+
+    def bands(self, rows: slice = slice(None), columns: slice = slice(None)) -> np.ndarray:
+        """The light of the sea without that of the air, float32. NaN outside the track."""
+        stored = np.asarray(self.stored[:, rows, columns])
+        result = np.full(stored.shape, np.nan, dtype=np.float32)
+        for band, values in enumerate(stored):
+            light = without_air((values.astype(np.float32) + self.scene.offset) / 10000, band, self.details)
+            np.copyto(result[band], light, where=values > 0)
+        return result
 
 
 def _ask(session: Any, url: str, **options: Any) -> requests.Response:
@@ -160,6 +178,53 @@ def find_photos(tile: str, start: datetime, end: datetime, session: Any = None) 
             if known is None or known.processed_at < scene.processed_at:
                 latest[scene.captured_at] = scene
     return [latest[when] for when in sorted(latest)]
+
+
+def square_of(tile: str) -> Bounds:
+    """The square of 100 km that a tile is named after, for zone 39 and the latitudes of the Caspian.
+
+    The tiles are 10 km larger and overlap. Each is only used for its own square, so nothing is found twice.
+    """
+    left = ("STUVWXYZ".index(tile[3]) + 1) * SQUARE_M
+    bottom = ("ABCDEFGHJKLMNPQRSTUV".index(tile[4]) + 40) * SQUARE_M      # E is 4.4 million metres north
+    return left, bottom, left + SQUARE_M, bottom + SQUARE_M
+
+
+@lru_cache(maxsize=1)
+def watched_tiles() -> Dict[str, Bounds]:
+    """The tiles that show watched sea, and the box around that sea inside of their squares."""
+    boxes = {}
+    for column in "STUVWXYZ":
+        for row in "ABCDEFGHJKLMNPQRSTUV":
+            tile = f"39{'S' if row in 'ABCD' else 'T'}{column}{row}"
+            left, _, _, top = bounds = square_of(tile)
+            sea = sea_mask(bounds)
+            if sea.any():
+                rows, columns = np.flatnonzero(sea.any(axis=1)), np.flatnonzero(sea.any(axis=0))
+                boxes[tile] = (left + columns[0] * GRID_M, top - (rows[-1] + 1) * GRID_M,
+                               left + (columns[-1] + 1) * GRID_M, top - rows[0] * GRID_M)
+    return boxes
+
+
+@lru_cache(maxsize=None)
+def _place(tile: str) -> Tuple[Dict[str, Any], float]:
+    """The box of a tile as GeoJSON in longitude and latitude, and the watched sea in it in km2."""
+    left, bottom, right, top = bounds = watched_tiles()[tile]
+    ring = [(left, top), (right, top), (right, bottom), (left, bottom), (left, top)]
+    return (transform_geom(CRS, "EPSG:4326", {"type": "Polygon", "coordinates": [ring]}, precision=5),
+            round(float(sea_mask(bounds).sum()) * GRID_M ** 2 / 1e6, 1))
+
+
+def list_photos(start: datetime, end: datetime, session: Any = None) -> List[CatalogueImage]:
+    """The photos of the watched sea that were taken in a period."""
+    session = session or requests.Session()
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        scenes = [scene for found in pool.map(lambda tile: find_photos(tile, start, end, session), watched_tiles())
+                  for scene in found]
+    return [CatalogueImage(
+        image_id=scene.photo_id, platform=scene.platform, captured_at=scene.captured_at, capture_ended_at=scene.captured_at,
+        published_at=scene.processed_at, orbit_direction="descending", relative_orbit=scene.orbit,
+        footprint=_place(scene.tile)[0], sea_area_km2=_place(scene.tile)[1]) for scene in scenes]
 
 
 def read_details(scene: Scene, session: Any = None) -> Details:
@@ -242,36 +307,43 @@ def read_photo(scene: Scene, details: Details, bounds: Bounds, folder: Optional[
                session: Any = None) -> Photo:
     """The part of a scene inside `bounds`, which must lie on the grid of `step_m`.
 
-    With `folder`, the files are first fetched into it (about 600 MB, the caller removes them).
-    That is faster for a whole tile. Without it, only the needed parts are read over the network.
+    With `folder`, the files are first fetched into it (about 600 MB) and removed one by one, and the
+    result lies there too (another 600 MB). The caller removes the folder. Without it, only the needed
+    parts are read over the network, which is faster for a small window.
     """
     session = session or requests.Session()
     images = {name[-7:-4]: name for name in _names(session, details.folder + "IMG_DATA/") if name.endswith(".jp2")}
     masks = [name for name in _names(session, details.folder + "QI_DATA/") if name.endswith("MSK_CLASSI_B00.jp2")]
     if not set(BANDS) <= set(images):
         raise PhotoError(f"{scene.photo_id} is not complete.")
+    shape = len(BANDS), round((bounds[3] - bounds[1]) / step_m), round((bounds[2] - bounds[0]) / step_m)
+    stored = (np.lib.format.open_memmap(folder / "photo.npy", "w+", np.uint16, shape) if folder
+              else np.zeros(shape, np.uint16))
 
-    def place_of(name: str) -> str:
+    def read(name: str, layers: Tuple[int, ...], how: Resampling) -> List[np.ndarray]:
         if folder is None:
-            return "/vsicurl/" + FILE_URL + name
+            return [_layer("/vsicurl/" + FILE_URL + name, bounds, step_m, layer, how) for layer in layers]
         target = folder / name.rsplit("/", 1)[1]
         _fetch(session, FILE_URL + name, target)
-        return str(target)
+        try:
+            return [_layer(str(target), bounds, step_m, layer, how) for layer in layers]
+        finally:
+            target.unlink()
 
-    def one(band: int) -> np.ndarray:
-        stored = _layer(place_of(images[BANDS[band]]), bounds, step_m)
-        light = without_air((stored + scene.offset) / 10000, band, details)
-        return np.where(stored > 0, light, np.nan).astype(np.float32)
+    def one(band: int) -> None:
+        stored[band] = np.round(read(images[BANDS[band]], (1,), Resampling.average)[0])
 
     try:
-        with ThreadPoolExecutor(AT_ONCE) as pool:
-            bands = np.stack(list(pool.map(one, range(len(BANDS)))))
-        clear = np.isfinite(bands).all(axis=0)
+        with ThreadPoolExecutor(1 if folder else AT_ONCE) as pool:      # a whole band takes memory while it is read
+            list(pool.map(one, range(len(BANDS))))
+        clear = np.ones(shape[1:], bool)
+        for band in range(len(BANDS)):
+            clear &= stored[band] > 0
         if masks:
-            place = place_of(masks[0])
-            cloud = np.logical_or.reduce([_layer(place, bounds, step_m, layer, Resampling.nearest) > 0 for layer in (1, 2)])
+            opaque, thin = read(masks[0], (1, 2), Resampling.nearest)
+            cloud = (opaque > 0) | (thin > 0)
             if cloud.any():
-                clear &= ndimage.distance_transform_edt(~cloud) * step_m > CLOUD_MARGIN_M
+                clear &= ndimage.distance_transform_edt(~cloud).astype(np.float32) * step_m > CLOUD_MARGIN_M
     except rasterio.errors.RasterioError as exc:
         raise PhotoError(f"{scene.photo_id} cannot be read ({type(exc).__name__}).") from exc
-    return Photo(bands, clear, bounds, step_m, details)
+    return Photo(stored, clear, bounds, step_m, scene, details)

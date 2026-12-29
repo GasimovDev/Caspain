@@ -1,7 +1,7 @@
 """
 Chooses windows of colour photos of the Caspian and saves them for labelling and training.
 
-    python caspian/choose.py <folder>
+    python caspian/choose.py <folder> [<place> ...]
 
 For each place it goes through the passes of 2025 and 2026 in a fixed random order, one per month,
 and keeps the first ones that show the sea without clouds. The public catalogue of Copernicus says
@@ -12,6 +12,7 @@ so the choice does not favour spills. What was chosen is written to windows.csv 
 from __future__ import annotations
 
 import csv
+import os
 import random
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -41,10 +42,10 @@ START, END = datetime(2025, 1, 1, tzinfo=timezone.utc), datetime(2026, 12, 29, t
 PLACES: Dict[str, Tuple[float, float, int]] = {
     "oil-rocks": (50.85, 40.22, 14), "chilov": (50.62, 40.36, 6), "guneshli": (51.25, 40.20, 6),
     "baku-bay": (49.97, 40.25, 6), "route-south": (50.75, 41.40, 6), "route-north": (51.15, 42.30, 6),
-    "aktau": (51.00, 43.62, 6), "bautino": (50.20, 44.68, 6), "kashagan": (51.60, 46.20, 6),
+    "aktau": (51.12, 43.60, 6), "bautino": (50.20, 44.68, 6), "kashagan": (51.60, 46.20, 6),
     "ural-mouth": (51.75, 46.72, 6), "volga-east": (49.30, 45.75, 6), "north-open": (50.40, 45.50, 5),
-    "kalamkas": (51.60, 45.32, 5), "cheleken": (52.72, 39.55, 6), "kura-mouth": (49.50, 39.32, 5),
-    "sefid-rud": (50.05, 37.55, 5), "gorgan": (53.75, 36.95, 5)}
+    "kalamkas": (51.30, 45.75, 5), "cheleken": (52.72, 39.55, 6), "kura-mouth": (49.50, 39.32, 5),
+    "sefid-rud": (50.05, 37.55, 5)}
 
 
 def tile_of(x: float, y: float) -> str:
@@ -105,28 +106,34 @@ def choose(name: str, folder: Path) -> List[Dict[str, object]]:
             details = read_details(scene)
             if not looks_clear(scene, details, bounds):
                 continue
-            photo = read_photo(scene, details, bounds, None, STEP_M)
+            target = folder / f"{name}_{scene.captured_at:%Y%m%d}.npz"
+            if not target.exists():                             # otherwise an earlier run has it
+                photo = read_photo(scene, details, bounds, None, STEP_M)
+                bands = photo.bands()
+                if np.isfinite(bands[1]).mean() < 0.99:
+                    continue
+                np.savez(target, bands=bands.astype(np.float16), clear=photo.clear)
         except (PhotoError, rasterio.errors.RasterioError) as exc:
             print(name, scene.photo_id, "left out:", exc, flush=True)
             continue
-        if np.isfinite(photo.bands[1]).mean() < 0.99:
-            continue
-        window = f"{name}_{scene.captured_at:%Y%m%d}"
-        np.savez(folder / f"{window}.npz", bands=photo.bands.astype(np.float16), clear=photo.clear)
-        rows.append({"window": window, "place": name, "photo": scene.photo_id, "left": bounds[0], "top": bounds[3],
+        rows.append({"window": target.stem, "place": name, "photo": scene.photo_id, "left": bounds[0], "top": bounds[3],
                      "sun_zenith": round(details.sun_zenith, 1), "glare_angle": round(details.glare_angle, 1),
-                     "clear": round(float(photo.clear.mean()), 2)})
+                     "clear": round(float(np.load(target)["clear"].mean()), 2)})
         months[month] = months.get(month, 0) + 1
-        print(window, "glare", rows[-1]["glare_angle"], flush=True)
+        print(target.stem, "glare", rows[-1]["glare_angle"], flush=True)
         if len(rows) == wanted:
             break
     return rows
 
 
-def main(folder: Path) -> None:
+def main(folder: Path, places: List[str]) -> None:
     folder.mkdir(parents=True, exist_ok=True)
-    with ThreadPoolExecutor(6) as pool:
-        rows = [row for found in pool.map(lambda name: choose(name, folder), PLACES) for row in found]
+    os.environ.update(GDAL_HTTP_TIMEOUT="60", GDAL_HTTP_CONNECTTIMEOUT="10", GDAL_HTTP_MAX_RETRY="3", GDAL_HTTP_RETRY_DELAY="3")
+    with ThreadPoolExecutor(8) as pool:
+        rows = [row for found in pool.map(lambda name: choose(name, folder), places or PLACES) for row in found]
+    if places and (HERE / "windows.csv").exists():
+        with (HERE / "windows.csv").open(encoding="utf-8") as file:
+            rows += [row for row in csv.DictReader(file) if row["place"] not in places]
     with (HERE / "windows.csv").open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, list(rows[0]))
         writer.writeheader()
@@ -135,4 +142,4 @@ def main(folder: Path) -> None:
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), sys.argv[2:])

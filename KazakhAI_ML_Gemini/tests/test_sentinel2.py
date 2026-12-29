@@ -7,8 +7,9 @@ import rasterio
 from rasterio.transform import from_origin
 
 from src.images import sentinel2
-from src.images.sentinel2 import (BANDS, PhotoError, details_from, find_photos, read_details, read_photo, scene_from,
-                                  without_air)
+from src.area.area import sea_mask
+from src.images.sentinel2 import (BANDS, PhotoError, details_from, find_photos, list_photos, read_details, read_photo,
+                                  scene_from, square_of, watched_tiles, without_air)
 
 NAME = "S2B_MSIL1C_20260713T072619_N0512_R049_T39TVE_20260713T092239"
 AGAIN = "S2B_MSIL1C_20260713T072619_N0512_R049_T39TVE_20260715T010101"
@@ -162,9 +163,12 @@ def test_reading_puts_every_band_on_one_grid(archive, tmp_path, monkeypatch, fet
     details = read_details(scene_from(NAME), archive)
     bounds = (399960 - 200, 4500000 - 2400, 399960 + 2400, 4500000 + 400)   # beyond the tile in the west and north
     photo = read_photo(scene_from(NAME), details, bounds, tmp_path if fetched_first else None, 20, archive)
-    assert photo.bands.shape == (11, 140, 130) and photo.bands.dtype == np.float32
-    assert np.isnan(photo.bands[:, :19]).all() and np.isnan(photo.bands[:, :, :39]).all()
-    inside = photo.bands[:, 25:, 45:]
+    bands = photo.bands()
+    assert bands.shape == (11, 140, 130) and bands.dtype == np.float32
+    assert np.isnan(bands[:, :19]).all() and np.isnan(bands[:, :, :39]).all()
+    np.testing.assert_array_equal(photo.bands(slice(30, 50), slice(60, 90)), bands[:, 30:50, 60:90])
+    assert not list(tmp_path.glob("*.jp2"))                                 # they would fill the disk
+    inside = bands[:, 25:, 45:]
     assert np.isfinite(inside).all()
     for band in range(11):
         expected = without_air(np.array((2000 + 10 * band - 1000) / 10000), band, details)
@@ -182,3 +186,31 @@ def test_a_photo_with_a_missing_band_is_refused(archive):
     details = read_details(scene_from(NAME), archive)
     with pytest.raises(PhotoError, match="not complete"):
         read_photo(scene_from(NAME), details, (399960, 4497600, 402360, 4500000), None, 20, archive)
+
+
+def test_each_place_belongs_to_one_tile():
+    assert square_of("39TVE") == (400_000, 4_400_000, 500_000, 4_500_000)       # the tile itself is 399960 to 509760
+    assert square_of("39SVD") == (400_000, 4_300_000, 500_000, 4_400_000)
+    assert square_of("39TWN") == (500_000, 5_200_000, 600_000, 5_300_000)
+    tiles = watched_tiles()
+    assert 20 <= len(tiles) <= 35 and {"39TVE", "39TWE", "39TWM"} <= set(tiles)
+    for tile, box in tiles.items():
+        square = square_of(tile)
+        assert square[0] <= box[0] < box[2] <= square[2] and square[1] <= box[1] < box[3] <= square[3]
+        assert all(side % 40 == 0 for side in box)
+    everything = (200_000, 4_300_000, 800_000, 5_300_000)
+    assert sum(int(sea_mask(box).sum()) for box in tiles.values()) == int(sea_mask(everything).sum())
+
+
+def test_photos_are_listed_with_their_place(archive, monkeypatch):
+    monkeypatch.setattr(sentinel2, "watched_tiles", lambda: {"39TVE": (440_000, 4_440_000, 500_000, 4_500_000)})
+    sentinel2._place.cache_clear()
+    day = datetime(2026, 7, 13, tzinfo=UTC)
+    (photo,) = list_photos(day, day.replace(day=14), archive)
+    assert (photo.image_id, photo.platform, photo.relative_orbit) == (NAME, "sentinel-2b", 49)
+    assert photo.captured_at == photo.capture_ended_at == datetime(2026, 7, 13, 7, 26, 19, tzinfo=UTC)
+    assert photo.published_at == datetime(2026, 7, 13, 9, 22, 39, tzinfo=UTC)
+    ring = photo.footprint["coordinates"][0]
+    assert min(lon for lon, _ in ring) == pytest.approx(50.29, abs=0.01) and photo.sea_area_km2 > 1000
+    assert list_photos(day.replace(day=14), day.replace(day=15), archive) == []
+    sentinel2._place.cache_clear()

@@ -32,7 +32,7 @@ from api.responses import not_available  # noqa: E402
 from src.detection.detector import DETECTOR, was_tested_on  # noqa: E402
 from src.infrastructure.assets import haversine_km  # noqa: E402
 from src.review import ReviewError, no_such_find, review  # noqa: E402
-from src.storage.db import open_database  # noqa: E402
+from src.storage.db import ANSWERS, open_database  # noqa: E402
 from src.worker import MONTHLY_UNITS, REFRESH_EVERY  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
@@ -127,8 +127,8 @@ def _check_answer(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def _find_answer(row: Dict[str, Any]) -> Dict[str, Any]:
-    """What the API tells about one possible slick."""
-    return {**row, "detector_tested": was_tested_on(row["platform"])}
+    """What the API tells about one find."""
+    return {**row, "detector_tested": row["source"] != "radar" or was_tested_on(row["platform"])}
 
 
 def _image_with_slicks(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -162,7 +162,7 @@ def _worker_is_alive(last_loop_at: Optional[datetime]) -> bool:
     return last_loop_at is not None and datetime.now(timezone.utc) - last_loop_at < WORKER_SILENT_AFTER
 
 
-API_VERSION = "3.4.0"
+API_VERSION = "3.5.0"
 
 # Initialize core FastAPI server app
 app = FastAPI(
@@ -202,13 +202,16 @@ class ReviewRequest(BaseModel):
         extra="forbid",  # a misspelled name must not be passed over in silence
         json_schema_extra={"examples": [{"answer": "unsure", "note": "What you saw"}]})
 
-    answer: Literal["oil", "not_oil", "unsure"] = Field(
-        description="Your judgement. It counts until somebody gives a new one.")
+    answer: Literal["oil", "algae", "muddy_water", "not_oil", "unsure"] = Field(
+        description="Your judgement. It counts until somebody gives a new one. \"not_oil\" also says that it is neither algae "
+                    "nor muddy water.")
     note: Optional[str] = Field(default=None, description="What you saw, up to 1,000 characters. Only reviewers can read it.")
     incident_id: Optional[str] = Field(
-        default=None, description="Only with \"oil\": the incident that this find is another piece of. Without it the find "
-                                  "goes back to the incident it was in last, or gets a new one. To take it out into one "
-                                  "of its own, write SLICK-<day of the image>-<patch_id>, such as SLICK-20261228-17.")
+        default=None, description="Only with \"oil\", \"algae\" or \"muddy_water\": the incident that this find is another piece of. "
+                                  "Without it the find goes back to the incident it was in last. If it was in none, it joins "
+                                  "what another satellite saw at the same place on the same day, or gets a new one. To take it "
+                                  "out into one of its own, write SLICK-<day of the image>-<patch_id>, such as "
+                                  "SLICK-20261228-17, with ALGAE or MUD instead of SLICK for the other two types.")
 
 
 class RefreshRequest(BaseModel):
@@ -319,7 +322,7 @@ def list_satellites() -> Dict[str, Any]:
     known = {row["platform"]: row for row in _get_db().satellites()}
     for name in satellites_with_a_key():
         known.setdefault(name, {"platform": name, "images": 0, "images_checked": 0, "last_image_at": None,
-                                "finds": {"waiting": 0, "oil": 0, "not_oil": 0, "unsure": 0}})
+                                "finds": dict.fromkeys(("waiting", *ANSWERS), 0)})
     rows = [{**known[name], "detector_tested": was_tested_on(name)} for name in sorted(known)]
     return {"status": "success", "count": len(rows), "satellites": rows}
 
@@ -336,7 +339,7 @@ def _no_such_find(patch_id: int) -> HTTPException:
 
 @app.get("/api/v1/candidates", summary="Possible slicks that wait for a person, newest image first")
 def list_candidates(
-    state: Literal["waiting", "oil", "not_oil", "unsure", "all"] = Query(
+    state: Literal["waiting", "oil", "algae", "muddy_water", "not_oil", "unsure", "all"] = Query(
         default="waiting", description="The latest answer, or waiting without one."),
     start: Optional[datetime] = Query(default=None, alias="from", description="Taken at this time or later."),
     end: Optional[datetime] = Query(default=None, alias="to", description="Taken before this time."),

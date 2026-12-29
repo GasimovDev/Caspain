@@ -15,7 +15,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 BANDS = ("B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B8A", "B11", "B12")
-KINDS = ("water", "oil", "algae", "mud", "floating", "solid")
+KINDS = ("water", "oil", "algae", "mud", "floating", "solid", "cloud")      # cloud also stands for haze and ice
 COMPARED = (1, 2, 3, 7, 9)      # B02, B03, B04, B08, B11
 ROUGHNESS = (0, 2, 3)           # of those: B02, B04, B08
 

@@ -1,7 +1,7 @@
 """
-Draws one possible slick, so that a person can judge it.
+Draws one find, so that a person can judge it.
 
-The same piece of the radar image is shown twice: plain on the left, and on the right with the
+The same piece of the radar image or photo is shown twice: plain on the left, and on the right with the
 outline in red and the other possible slicks of the image in blue. The yellow bar is 10 km long.
 """
 
@@ -16,6 +16,7 @@ from rasterio import DatasetReader
 from rasterio.errors import NotGeoreferencedWarning
 from rasterio.features import bounds, rasterize
 from rasterio.io import MemoryFile
+from rasterio.transform import from_origin
 from rasterio.warp import transform_geom
 from rasterio.windows import from_bounds
 from rasterio.windows import transform as window_transform
@@ -23,9 +24,12 @@ from scipy import ndimage
 
 from src.area.area import CRS
 from src.detection.detector import SMOOTH, STEP_M, halve
+from src.images.sentinel2 import Photo
 
 MARGIN = 1.3                            # the picture is this much wider than the patch
 LEAST_M, MOST_M = 40_000, 120_000       # but within these limits
+LEAST_PHOTO_M = 12_000                  # photos show more detail
+LEAST_RANGE = 0.01                      # of reflectance, between black and white
 MOST_POINTS = 600                       # on each side
 DARKER_DB, BRIGHTER_DB = 8.0, 5.0       # black and white, compared with the sea in the picture
 NO_DATA, RED, BLUE, YELLOW, WHITE = (60, 60, 60), (255, 40, 40), (80, 160, 255), (255, 220, 0), (255, 255, 255)
@@ -38,7 +42,7 @@ def draw(file: DatasetReader, outline: Dict[str, Any], others: Sequence[Dict[str
     """A PNG of the patch with this outline. Outlines are GeoJSON in longitude and latitude."""
     shape = transform_geom("EPSG:4326", CRS, outline)
     left, bottom, right, top = bounds(shape)
-    half = min(max(MARGIN * max(right - left, top - bottom), LEAST_M), MOST_M) / 2
+    half = _half_side((left, bottom, right, top), LEAST_M)
     x, y = (left + right) / 2, (bottom + top) / 2
     window = from_bounds(x - half, y - half, x + half, y + half, file.transform).round_offsets().round_lengths()
     power, sea = halve(file.read(1, window=window, boundless=True, fill_value=0))
@@ -47,14 +51,46 @@ def draw(file: DatasetReader, outline: Dict[str, Any], others: Sequence[Dict[str
 
     place = window_transform(window, file.transform) @ Affine.scale(2 * by)
     plain = np.stack([np.where(grey < 0, shade, grey) for shade in NO_DATA]).astype(np.uint8)
+    return _twice(plain, [shape], [transform_geom("EPSG:4326", CRS, other) for other in others], place, STEP_M * by)
+
+
+def draw_photo(photo: Photo, outline: Dict[str, Any], others: Sequence[Dict[str, Any]]) -> bytes:
+    """The same for a colour photo. Its colours are stretched, so that films and stripes can be seen."""
+    shape = transform_geom("EPSG:4326", CRS, outline)
+    half = _half_side(bounds(shape), LEAST_PHOTO_M)
+    step, (left, _, _, top) = photo.step_m, photo.bounds
+    height, width = photo.clear.shape
+    x, y = (bounds(shape)[0] + bounds(shape)[2]) / 2, (bounds(shape)[1] + bounds(shape)[3]) / 2
+    rows = slice(max(0, int((top - y - half) / step)), min(height, int((top - y + half) / step)))
+    columns = slice(max(0, int((x - half - left) / step)), min(width, int((x + half - left) / step)))
+    by = int(np.ceil(max(rows.stop - rows.start, columns.stop - columns.start) / MOST_POINTS))
+    rows, columns = slice(rows.start, rows.stop, by), slice(columns.start, columns.stop, by)
+    light, clear = photo.bands(rows, columns)[[3, 2, 1]], photo.clear[rows, columns]
+    known = np.isfinite(light).all(axis=0)
+    plain = np.empty(light.shape, np.uint8)
+    for colour, values, shade in zip(plain, light, NO_DATA):
+        usual = values[known & clear] if (known & clear).any() else values[known]
+        low, high = np.percentile(usual, [0.5, 99.5]) if usual.size else (0, 1)
+        colour[:] = np.where(known, np.clip((np.nan_to_num(values) - low) / max(high - low, LEAST_RANGE) * 235 + 10, 0, 255), shade)
+    place = from_origin(left, top, step, step) @ Affine.translation(columns.start, rows.start) @ Affine.scale(by)
+    return _twice(plain, [shape], [transform_geom("EPSG:4326", CRS, other) for other in others], place, step * by)
+
+
+def _half_side(box: Tuple[float, float, float, float], least: float) -> float:
+    return min(max(MARGIN * max(box[2] - box[0], box[3] - box[1]), least), MOST_M) / 2
+
+
+def _twice(plain: np.ndarray, own: List[Dict[str, Any]], others: List[Dict[str, Any]], place: Affine, metres: float) -> bytes:
+    """The picture without and with the outlines, next to each other."""
+    size = plain.shape[1:]
     outlined = plain.copy()
-    _paint(outlined, rim([transform_geom("EPSG:4326", CRS, other) for other in others], grey.shape, place), BLUE)
-    _paint(outlined, rim([shape], grey.shape, place), RED)
-    bar = np.zeros(grey.shape, bool)
-    bar[-16:-16 + BAR_POINTS, 12:12 + round(BAR_M / (STEP_M * by))] = True
+    _paint(outlined, rim(others, size, place), BLUE)
+    _paint(outlined, rim(own, size, place), RED)
+    bar = np.zeros(size, bool)
+    bar[-16:-16 + BAR_POINTS, 12:12 + round(BAR_M / metres)] = True
     for half_picture in (plain, outlined):
         _paint(half_picture, bar, YELLOW)
-    gap = np.full((3, grey.shape[0], GAP_POINTS), np.array(WHITE)[:, None, None], np.uint8)
+    gap = np.full((3, size[0], GAP_POINTS), np.array(WHITE)[:, None, None], np.uint8)
     return _png(np.concatenate([plain, gap, outlined], axis=2))
 
 

@@ -55,23 +55,31 @@ def load(file_name: str) -> Optional[Network]:
         return None
 
 
-def run(network: Network, image: np.ndarray, seen: Optional[np.ndarray] = None) -> np.ndarray:
-    """What the network says about each pixel: one layer from 0 to 1 for each of its kinds.
+def pieces(network: Network, image: Any, seen: Optional[np.ndarray] = None) -> Iterator[Tuple[slice, slice, np.ndarray]]:
+    """What the network says about each pixel, piece by piece: rows, columns, and one layer from 0 to 1 for each kind.
 
-    `image` has the layers first. Pixels that are not `seen` get NaN, and must have a harmless value.
+    `image` has the layers first. It can be an array, or anything that gives a part of itself when it is asked
+    for `image[:, rows, columns]`. Pieces without `seen` pixels are left out.
     """
     layers = network.session.get_inputs()[0].shape[1]
-    if image.ndim != 3 or image.shape[0] != layers:
+    if len(image.shape) != 3 or image.shape[0] != layers:
         raise ValueError(f"The network needs an image with {layers} layers.")
     height, width = image.shape[1:]
-    result = np.full((len(network.kinds), height, width), np.nan, dtype=np.float32)
-    for (top, bottom), (first, last) in ((rows, columns) for rows in _steps(height) for columns in _steps(width)):
-        if seen is not None and not seen[top:bottom, first:last].any():
-            continue
-        above, left = max(0, top - MARGIN), max(0, first - MARGIN)
-        piece = image[:, above:bottom + MARGIN, left:last + MARGIN]
-        answer = _answer(network, piece)
-        result[:, top:bottom, first:last] = answer[:, top - above:bottom - above, first - left:last - left]
+    for top, bottom in _steps(height):
+        for first, last in _steps(width):
+            if seen is not None and not seen[top:bottom, first:last].any():
+                continue
+            above, left = max(0, top - MARGIN), max(0, first - MARGIN)
+            answer = _answer(network, image[:, above:bottom + MARGIN, left:last + MARGIN])
+            yield (slice(top, bottom), slice(first, last),
+                   answer[:, top - above:bottom - above, first - left:last - left])
+
+
+def run(network: Network, image: np.ndarray, seen: Optional[np.ndarray] = None) -> np.ndarray:
+    """The answers for a whole image. Pixels that are not `seen` get NaN, and must have a harmless value."""
+    result = np.full((len(network.kinds), *image.shape[1:]), np.nan, dtype=np.float32)
+    for rows, columns, answer in pieces(network, image, seen):
+        result[:, rows, columns] = answer
     if seen is not None:
         result[:, ~seen] = np.nan
     return result
