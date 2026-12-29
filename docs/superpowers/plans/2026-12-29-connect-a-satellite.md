@@ -6,6 +6,51 @@ After this step, the people who receive the project can send radar images from t
 
 It comes before step 5 of the approved [Caspian backend design](../specs/2026-12-28-caspian-backend-design.md).
 
+## Result
+
+Built on 29 December 2026, version 3.4.0, and live since 13:54 UTC. All tasks are done, and all 669 tests pass. The guide for the owner of a satellite is [connect-a-satellite.md](../../connect-a-satellite.md).
+
+| Claim | Result |
+| --- | --- |
+| Nothing changes for us | Yes. All 160 finds in the 52 Sentinel-1 images are exactly the same as before, with their outlines, numbers and pictures |
+| Another satellite goes through the whole chain | Yes. The ICEYE image of 736 MB was in after 19 seconds. 89% of its sea could be judged, and it has one find of 1.15 km². To me that one looks like calm water between small islands |
+| A real slick is found through the new way | Yes. The three pieces of August 2025 were found each time, together 49.5, 48.8 and 48.8 km² instead of 48.9 |
+| Wrong images are refused | Yes. Each got a sentence that says what is wrong, and nothing was stored. With a wrong key the file is not even read |
+| Changing the satellite is only a setting | Yes. New images came in with the new key, and all old results still answered |
+| Someone who does not know the project can connect | Yes. A fresh reviewer with only the guide needed about 5 minutes and no help |
+| The live backend has enough memory | Yes, by the measure on my machine: at most 468 MB for the 736 MB image, and 534 MB for the most awkward file I could make |
+
+On the live backend every address answers. Sending answers “not set up on this server” until somebody sets `SATELLITE_KEYS`. The access of the API to the image storage there is set, but only the first image with a real key will prove it.
+
+**The review.** One fresh reviewer read the whole code and tried it with files made to break it. Nothing was critical. I corrected all six important findings, each with a test:
+
+- `power` instead of `amplitude` cannot always be noticed. Such an image looks normal and has wrong finds: the ICEYE image had five instead of one. The answer now shows how bright the sea is in the file, and the guide says what is normal.
+- Empty parts that the file does not mark as empty counted as sea.
+- Too few or wrong control points put an image in the wrong place without a word. Above 200 m of error it is refused now.
+- A correct file with an unusual map could end in a server error.
+- A tiny file that unpacks into a very wide image used 1.7 GB of memory.
+- A full disk gave wrong answers.
+
+**Decisions I made while building**
+
+| Decision | What it costs if it is wrong |
+| --- | --- |
+| The area of an image is a simple outline around its data. Holes and dents count as missing sea | An image cut along a dented border shows a smaller judged share than it has |
+| A square of 40 m counts as sea if at least half of its pixels are above 0. In `db`, 0 and everything below -100 are empty | Very dark water in images with the noise taken out can show small holes |
+| An image of more than 128,000 km² of the watched sea is refused, because it would stop the worker, also for Sentinel-1 | A very large image must be cut into parts |
+| A file whose single tiles unpack to over 200 MB is refused | Such a rare file must be written again with a free tool |
+| An upload ends after 5 minutes | A slow connection must send a smaller file |
+| A misspelled part of the call is refused, not ignored | The sender must correct it |
+| A key that is used for two jobs opens only the more powerful one: admin, then reviewer, then satellite | That satellite cannot send until it gets a key of its own |
+| One wrong entry in `SATELLITE_KEYS` stops the sending of all satellites | All wait until the setting is corrected. The log says what is wrong |
+| A camera image that somebody declares as radar with four layers is not noticed | It gives wrong finds under that satellite's name |
+
+**Small faults I left for later**
+
+- `/health` says that sending is `ready` when a key is set, even if no image storage is connected.
+- Scale and offset values that are only in the tags of a GeoTIFF are not read. The guide says so.
+- During the update, the old version answered one call with an error, as after step 4. It lasted a few seconds.
+
 ## What works right away, and what does not
 
 A radar satellite sends its own radio waves and measures what comes back. Oil makes the sea smooth, so less comes back and the place looks dark. That works at night and through clouds. A camera satellite takes photos in sunlight. Our detector reads only radar.
