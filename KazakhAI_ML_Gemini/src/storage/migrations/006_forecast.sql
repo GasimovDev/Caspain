@@ -10,11 +10,12 @@ ALTER TABLE incidents
 -- Where the name and the position of a place come from.
 ALTER TABLE infrastructure ADD COLUMN source TEXT;
 
--- How the forecast of an incident was made. A new answer deletes it together with the forecast.
+-- How the forecast of an incident was made. It goes together with the forecast when the incident gets other pieces.
 CREATE TABLE forecast_runs (
     incident_id TEXT PRIMARY KEY REFERENCES incidents (incident_id),
     made_at TIMESTAMPTZ NOT NULL,
     starts_at TIMESTAMPTZ NOT NULL,     -- when the satellite saw the slick
+    pieces BIGINT[] NOT NULL,           -- the patches that it was made for
     wind_run TIMESTAMPTZ,               -- the newest run of the weather model that was used
     wind_source TEXT,
     under_ice BOOLEAN NOT NULL DEFAULT FALSE,

@@ -8,6 +8,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
+# Gives large pieces of memory back to the server at once. Otherwise the worker keeps about
+# 600 MB after a forecast, and the next large image does not fit into 1 GB.
+ENV MALLOC_MMAP_THRESHOLD_=1000000
+
 # The slim image lacks this library, which rasterio needs to read images.
 RUN apt-get update && apt-get install -y --no-install-recommends libexpat1 && rm -rf /var/lib/apt/lists/*
 

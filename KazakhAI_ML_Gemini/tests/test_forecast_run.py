@@ -107,18 +107,40 @@ def test_the_same_pieces_and_wind_give_the_same_forecast(db, weather):
     assert forecast(db) and [{**frame, "forecast_id": 0} for frame in db.forecasts_for(name, areas=True)] == before
 
 
-def test_a_new_answer_removes_the_forecast_at_once(db, weather):
+def test_a_correction_removes_the_forecast_at_once(db, weather):
     name = confirmed(db)
     forecast(db)
     (piece,) = db.patches_of_incident(name)
-    review(db, piece["patch_id"], "reviewer-2", "oil", None, None, NOW)
-    incident = db.incident_by_id(name)
-    assert db.forecasts_for(name) == [] == db.risk_scores(name) and db.forecast_run(name) is None
-    assert incident["priority_score"] is None and incident["priority_factors"] is None and incident["coastline_distance_m"] is None
-    assert due(db) == [name]
-    forecast(db)
     review(db, piece["patch_id"], "reviewer-2", "not_oil", None, None, NOW)
-    assert due(db) == [] and db.forecasts_for(name) == [] and db.incident_by_id(name)["priority_score"] is None
+    incident = db.incident_by_id(name)
+    assert db.forecasts_for(name) == [] == db.risk_scores(name) and db.forecast_run(name) is None and due(db) == []
+    assert incident["priority_score"] is None and incident["priority_factors"] is None and incident["coastline_distance_m"] is None
+    review(db, piece["patch_id"], "reviewer-1", "oil", None, None, NOW)
+    assert due(db) == [name]
+
+
+def test_a_second_person_who_agrees_changes_nothing(db, weather):
+    name = confirmed(db)
+    forecast(db)
+    before, frames, risks, run = (db.incident_by_id(name), db.forecasts_for(name), db.risk_scores(name), db.forecast_run(name))
+    review(db, db.patches_of_incident(name)[0]["patch_id"], "reviewer-2", "oil", "the same", None, NOW + HOUR)
+    after = db.incident_by_id(name)
+    assert (after["confirmed_by"], after["confirmed_at"]) == ("reviewer-2", NOW + HOUR) and due(db) == []
+    assert {**after, "confirmed_by": "reviewer-1", "confirmed_at": NOW} == before and before["priority_score"] > 0
+    assert (db.forecasts_for(name), db.risk_scores(name), db.forecast_run(name)) == (frames, risks, run)
+
+
+def test_another_piece_needs_another_forecast(db, weather):
+    one, other = found(db, "A", *(dataclasses.replace(slick(score), outline=OPEN_SEA) for score in (90, 80)))
+    name = review(db, one, "reviewer-1", "oil", None, None, NOW)["incident"]["incident_id"]
+    forecast(db)
+    assert db.forecast_run(name)["pieces"] == [one]
+    review(db, other, "reviewer-1", "oil", None, name, NOW)
+    assert due(db) == [name] and db.forecasts_for(name) == [] and db.incident_by_id(name)["priority_score"] is None
+    forecast(db)
+    assert db.forecast_run(name)["pieces"] == [one, other]
+    review(db, other, "reviewer-1", "not_oil", None, None, NOW)
+    assert due(db) == [name] and db.forecast_run(name) is None
 
 
 def test_an_answer_during_the_calculation_wins(db, weather):
@@ -127,10 +149,10 @@ def test_an_answer_during_the_calculation_wins(db, weather):
     weather.before = lambda: review(db, piece["patch_id"], "reviewer-2", "not_oil", None, None, NOW)
     assert forecast(db)
     assert db.forecasts_for(name) == [] and db.incident_by_id(name)["priority_score"] is None and db.forecast_run(name) is None
-    weather.before = lambda: review(db, piece["patch_id"], "reviewer-1", "oil", None, None, NOW)
+    weather.before = lambda: review(db, piece["patch_id"], "reviewer-2", "oil", None, None, NOW)
     review(db, piece["patch_id"], "reviewer-1", "oil", None, None, NOW)
     forecast(db)
-    assert db.forecast_run(name) is None and due(db) == [name]          # the pieces are the same, the answer is not
+    assert db.forecast_run(name) is not None and due(db) == []           # the second person said the same
 
 
 def test_it_is_made_again_with_a_newer_wind_while_the_slick_is_fresh(db, weather):

@@ -141,6 +141,13 @@ class Database:
             finally:
                 self._current.conn = outer
 
+    @contextmanager
+    def snapshot(self) -> Iterator[None]:
+        """Everything this thread reads inside is from the same moment, also if the worker stores something meanwhile."""
+        with self.transaction() as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            yield
+
     def _run(self, query: str, params: Sequence[Any] = ()) -> None:
         with self._connection() as conn:
             conn.execute(query, params)
@@ -184,13 +191,12 @@ class Database:
         return self._one(f"{query} RETURNING *", [row.get(c) for c in columns])
 
     def upsert_incident(self, incident: Dict[str, Any]) -> None:
+        """Writes what people said. The numbers of the forecast stay as they are."""
         self._save("incidents", (
             "incident_id", "location_name", "coordinates_lat", "coordinates_lon",
-            "pollution_type", "size_km2", "toxicity_score", "severity_index",
-            "detection_confidence", "priority_score", "urgency_classification",
-            "coastline_distance_m", "population_density_sqkm", "in_protected_ecosystem_zone",
-            "economic_impact_estimate_usd", "forecast_spread_rate_km2_day", "status", "detected_at",
-            "image_id", "confirmed_by", "confirmed_at",
+            "pollution_type", "size_km2", "toxicity_score", "severity_index", "detection_confidence",
+            "population_density_sqkm", "economic_impact_estimate_usd", "forecast_spread_rate_km2_day",
+            "status", "detected_at", "image_id", "confirmed_by", "confirmed_at",
         ), incident, key=("incident_id",))
 
     def withdraw_incident(self, incident_id: str) -> None:
@@ -214,7 +220,7 @@ class Database:
         not be made, and `numbers` go into the incident."""
         with self.transaction():
             self.forget_forecast(incident_id)
-            self._save("forecast_runs", ("incident_id", "made_at", "starts_at", "wind_run", "wind_source", "under_ice", "shore",
+            self._save("forecast_runs", ("incident_id", "made_at", "starts_at", "pieces", "wind_run", "wind_source", "under_ice", "shore",
                                          "places", "settings", "problem"), {
                 "under_ice": False, **run, "incident_id": incident_id, "settings": Jsonb(run["settings"]),
                 "shore": Jsonb(run.get("shore", [])), "places": Jsonb(run.get("places", []))})
@@ -602,10 +608,10 @@ class Database:
         return incident
 
     def all_incidents(self, withdrawn: bool = False) -> List[Dict[str, Any]]:
-        """The incidents that count, or only those that were withdrawn."""
+        """The incidents that count, or only those that were withdrawn. The active ones come first."""
         rows = self._all("SELECT * FROM incidents WHERE (status = 'withdrawn') = %s "
                          "ORDER BY priority_score DESC NULLS LAST, detected_at DESC, incident_id", (withdrawn,))
-        return [self._with_age(row) for row in rows]
+        return sorted(map(self._with_age, rows), key=lambda incident: incident["status"] != "active")
 
     def incident_by_id(self, incident_id: str) -> Optional[Dict[str, Any]]:
         row = self._one("SELECT * FROM incidents WHERE incident_id = %s", (incident_id,))
@@ -630,10 +636,12 @@ class Database:
         return self._all("SELECT * FROM infrastructure ORDER BY category, name")
 
     def risk_scores(self, incident_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """What threatens the assets: from one incident, or from all that are active, because nobody knows where the oil
+        of an old one is."""
+        query = "SELECT r.*, i.detected_at FROM risk_scores r JOIN incidents i USING (incident_id)"
         if incident_id:
-            return self._all("SELECT * FROM risk_scores WHERE incident_id = %s "
-                             "ORDER BY risk_score DESC", (incident_id,))
-        return self._all("SELECT * FROM risk_scores ORDER BY risk_score DESC")
+            return self._all(f"{query} WHERE incident_id = %s ORDER BY risk_score DESC, asset_id", (incident_id,))
+        return self._all(f"{query} WHERE i.detected_at >= %s ORDER BY risk_score DESC, asset_id", (_active_since(),))
 
     def weather(self, limit: int) -> List[Dict[str, Any]]:
         return self._all("SELECT * FROM weather_history ORDER BY observed_at DESC, record_id "
@@ -714,7 +722,8 @@ class Database:
             "(SELECT count(*) FROM patches JOIN image_checks USING (image_id) JOIN images USING (image_id) "
             "WHERE source = 'radar' AND state = 'done') "
             "AS possible_slicks, "
-            "(SELECT coalesce(max(priority_score), 0) FROM incidents WHERE status = 'confirmed') AS max_priority_score")
+            "(SELECT coalesce(max(priority_score), 0) FROM incidents WHERE status = 'confirmed' AND detected_at >= %s) "
+            "AS max_priority_score", (_active_since(),))
         by_type = self._all("SELECT pollution_type, count(*) AS count FROM incidents WHERE status = 'confirmed' "
                             "GROUP BY pollution_type")
         states = dict.fromkeys(("waiting", *ANSWERS), 0)
@@ -733,6 +742,11 @@ class Database:
             "total_maintenance_savings_usd": None,
             "total_disruption_avoided_usd": None,
         }
+
+
+def _active_since() -> datetime:
+    """An oil slick that was seen before this is past."""
+    return datetime.now(timezone.utc) - INCIDENT_ACTIVE
 
 
 def open_database() -> Database:

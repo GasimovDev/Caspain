@@ -18,6 +18,7 @@ from affine import Affine
 from rasterio.errors import RasterioError
 from rasterio.io import MemoryFile
 from rasterio.warp import transform
+from rasterio.windows import Window
 from scipy import ndimage
 
 from src.area.area import CRS, Bounds
@@ -113,8 +114,12 @@ def find_fields(address: str) -> Optional[Dict[str, str]]:
     return {name: places[field] for name, field in FIELDS.items()}
 
 
-def read_fields(address: str, places: Dict[str, str]) -> Tuple[Dict[str, np.ndarray], Affine]:
-    """The named fields of a file for the whole world, and where their squares are. Impossible values are an error."""
+def read_fields(address: str, places: Dict[str, str],
+                box: Optional[Tuple[float, float, float, float]] = None) -> Tuple[Dict[str, np.ndarray], Affine]:
+    """The named fields of a file, and where their squares are. Impossible values are an error.
+
+    They are of the whole world, or only of the squares that `box` (west, south, east, north) touches.
+    """
     fields, grid = {}, None
     for name, part in places.items():
         answer = _get(address, part)
@@ -122,7 +127,9 @@ def read_fields(address: str, places: Dict[str, str]) -> Tuple[Dict[str, np.ndar
             raise ConditionsError("NOAA's weather service did not send the part of a file that was asked for.")
         try:
             with MemoryFile(answer.content) as memory, memory.open() as file:
-                fields[name], place = file.read(1), (file.shape, file.transform)
+                place = file.shape, file.transform
+                window = box and _window(box, *place)
+                fields[name] = file.read(1, window=window)
         except RasterioError:
             raise ConditionsError("The weather file is damaged.") from None
         grid = grid or place
@@ -131,7 +138,15 @@ def read_fields(address: str, places: Dict[str, str]) -> Tuple[Dict[str, np.ndar
     wind, ice = np.hypot(fields["east"], fields["north"]), fields["ice"]
     if not (np.isfinite(wind).all() and wind.max() <= STRONGEST_WIND_MS and 0 <= ice.min() <= ice.max() <= 1):
         raise ConditionsError("The weather file has impossible values.")
-    return fields, grid[1]
+    return fields, grid[1] @ Affine.translation(window.col_off, window.row_off) if box else grid[1]
+
+
+def _window(box: Tuple[float, float, float, float], shape: Tuple[int, int], grid: Affine) -> Window:
+    west, south, east, north = box
+    (left, top), (right, bottom) = ~grid @ (west, north), ~grid @ (east, south)
+    if left < 0 or top < 0 or bottom > shape[0] or right > shape[1]:
+        raise ConditionsError("The weather file does not cover the place.")
+    return Window.from_slices((int(top), int(np.ceil(bottom))), (int(left), int(np.ceil(right))))
 
 
 def nearest_sea(land: np.ndarray) -> Tuple[np.ndarray, ...]:

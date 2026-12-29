@@ -1,4 +1,6 @@
 """The forecast, the criticality and the risk in the API."""
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 from src.forecasting.run import make_forecast
 from src.review import review
@@ -20,6 +22,12 @@ def slick(client, db, weather, monkeypatch):  # noqa: F811
     else:
         db.save_forecast(client.name, *_made[0])
     return client
+
+
+def seen_hours_ago(db, **hours):
+    """Slicks count as fresh by the clock of the computer, so a test says how old each of them is."""
+    for name, ago in hours.items():
+        db._run("UPDATE incidents SET detected_at = now() - make_interval(hours => %s) WHERE image_id = %s", (ago, name))
 
 
 def forecast(client, days="", name=None, page="incidents/{}/forecast"):
@@ -96,7 +104,8 @@ def test_the_incident_has_its_criticality(slick):
     assert len(frames) == 17 and "possible_area" not in frames[0]           # the areas are large, and have their own address
 
 
-def test_the_risk_for_ports(slick):
+def test_the_risk_for_ports(slick, db):
+    seen_hours_ago(db, A=3)
     rows = slick.get(f"/api/v1/incidents/{slick.name}/risk").json()["risk_scores"]
     aktau = next(row for row in rows if row["asset_id"] == "PORT_AKTAU")
     place = next(place for place in forecast(slick, 3).json()["places"] if place["id"] == "PORT_AKTAU")
@@ -104,6 +113,54 @@ def test_the_risk_for_ports(slick):
     assert aktau["asset"]["name"] == "Port of Aktau" and aktau["asset"]["source"].startswith("OpenStreetMap")
     assert [row["risk_score"] for row in rows] == sorted((row["risk_score"] for row in rows), reverse=True)
     assert slick.get("/api/v1/oil-gas/risk?category=port&country=Kazakhstan").json()["returned"] >= 1
+
+
+def test_an_old_slick_is_no_emergency(slick, db):
+    old = slick.name
+    fresh = confirmed(db, outline=OPEN_SEA, name="B")
+    db.save_forecast(fresh, *_made[0])
+    db._run("UPDATE incidents SET priority_score = 20 WHERE incident_id = %s", (fresh,))
+    db._run("UPDATE risk_scores SET risk_score = risk_score / 2 WHERE incident_id = %s", (fresh,))
+    waits = confirmed(db, outline=OPEN_SEA, name="C")
+    seen_hours_ago(db, A=73, B=71, C=5)
+    assert [one["incident_id"] for one in slick.get("/api/v1/incidents").json()["incidents"]] == [fresh, waits, old]
+    assert [one["incident_id"] for one in slick.get("/api/v1/incidents?limit=1").json()["incidents"]] == [fresh]
+    rows = slick.get("/api/v1/oil-gas/risk").json()["risk_scores"]
+    assert {row["incident_id"] for row in rows} == {fresh} and rows[0]["detected_at"] == db.incident_by_id(fresh)["detected_at"].isoformat().replace("+00:00", "Z")
+    assert slick.get("/api/v1/stats").json()["stats"]["max_priority_score"] == 20
+    assert slick.get(f"/api/v1/incidents/{old}/risk").json()["risk_scores"]         # asked for by name, it is there
+    assert {event["incident_id"]: event["status"] for event in slick.get("/api/v1/timeline").json()["events"]} == {old: "past", fresh: "active"}
+
+
+def test_every_answer_with_a_forecast_says_how_sure_it_is(slick, db):
+    week = forecast(slick, 7).json()["warning"]
+    detail = f"/api/v1/incidents/{slick.name}"
+    for page, warning in (("/api/v1/timeline", week), ("/api/v1/timeline?end_day=3", None), (detail, week)):
+        body = slick.get(page).json()
+        assert (body["labels"], body["warning"]) == (["wind_only", "not_validated"], warning), page
+    db._run("UPDATE forecast_runs SET under_ice = TRUE")
+    assert slick.get(detail).json()["warning"] == slick.get("/api/v1/timeline").json()["warning"] == forecast(slick, 7).json()["warning"] != week
+    assert "ice" in slick.get("/api/v1/timeline?end_day=3").json()["warning"]
+    db.forget_forecast(slick.name)
+    for page in ("/api/v1/timeline", detail):
+        body = slick.get(page).json()
+        assert body["labels"] == [] and body["warning"] is None
+
+
+@pytest.mark.parametrize("page", ["incidents/{}/forecast", "forecast/trajectory/{}", "incidents/{}"])
+def test_an_answer_of_a_reviewer_does_not_mix_two_forecasts(slick, db, monkeypatch, page):
+    """Somebody corrects the slick while its forecast is read. The answer is from before, or it says that there is none."""
+    before = forecast(slick, page=page)
+    real, other = Database.forecast_run, ThreadPoolExecutor(1)
+
+    def read(self, name):
+        run = real(self, name)
+        other.submit(self.forget_forecast, name).result(timeout=10)
+        return run
+    monkeypatch.setattr(Database, "forecast_run", read)
+    during, after = forecast(slick, page=page), forecast(slick, page=page)
+    assert during.status_code == 200 and during.json() == before.json()
+    assert after.status_code == 404 or after.json()["forecasts"] == []
 
 
 def test_the_timeline(slick):

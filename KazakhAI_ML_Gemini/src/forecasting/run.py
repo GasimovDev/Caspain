@@ -19,7 +19,7 @@ from src.forecasting.reach import PROTECTED, Reach, reach, zones
 from src.forecasting.settings import SETTINGS
 from src.forecasting.wind import Wind, wind_for
 from src.infrastructure.assets import haversine_km
-from src.review import best_pass
+from src.review import best_pass, piece_ids
 from src.storage.db import LOCK_REVIEW, Database
 
 logger = logging.getLogger("Forecast")
@@ -34,8 +34,8 @@ THREATS = ((0.5, "CRITICAL", "IMMEDIATE"), (0.25, "HIGH", "Within 48 hours"), (0
 def make_forecast(db: Database, incident: Dict[str, Any], now: datetime) -> bool:
     """Calculates and stores the forecast of an incident from `db.forecasts_due()`.
 
-    False if there is no newer wind than in the forecast it has. If somebody answers about a piece
-    while this runs, the result is thrown away, and the incident stays due.
+    False if there is no newer wind than in the forecast it has. If an answer gives the incident other
+    pieces while this runs, the result is thrown away, and the incident stays due.
     """
     name = incident["incident_id"]
     pieces = db.patches_of_incident(name)
@@ -55,11 +55,11 @@ def _calculate(db: Database, name: str, incident: Dict[str, Any], pieces: List[D
     try:
         result = drift([piece["outline"] for piece in seen], start, wind, seed=zlib.crc32(name.encode()), zones=zones())
     except NoSeaNearby as exc:
-        return _store(db, name, pieces, {**_run(start, now), "problem": str(exc)})
+        return _store(db, name, pieces, {**_run(pieces, start, now), "problem": str(exc)})
     reached = reach(result)
     size = sum(piece["area_km2"] for piece in seen)
     score = criticality(size, reached.km_to_coast, reached.hours_to_coast, reached.hours_to_place, _confidence(seen))
-    run = {**_run(start, now), "wind_run": wind.newest_run, "wind_source": wind.source, "under_ice": _meets_ice(result, wind),
+    run = {**_run(pieces, start, now), "wind_run": wind.newest_run, "wind_source": wind.source, "under_ice": _meets_ice(result, wind),
            "shore": reached.shore, "places": reached.places}
     stored = _store(db, name, pieces, run, [_frame(result, hour) for hour in FRAMES], _risks(reached, incident, now),
                     _numbers(reached, score))
@@ -68,19 +68,16 @@ def _calculate(db: Database, name: str, incident: Dict[str, Any], pieces: List[D
 
 
 def _store(db: Database, name: str, pieces: List[Dict[str, Any]], *forecast: Any) -> bool:
-    def answers(some: List[Dict[str, Any]]) -> List[Any]:
-        return sorted((piece["patch_id"], piece["review_id"]) for piece in some)
-
     with db.transaction(lock=LOCK_REVIEW):
-        if answers(db.patches_of_incident(name)) == answers(pieces):
+        if piece_ids(db.patches_of_incident(name)) == piece_ids(pieces):
             db.save_forecast(name, *forecast)
         else:
-            logger.info(f"{name} was judged again, so its forecast starts from the beginning.")
+            logger.info(f"{name} has other pieces now, so its forecast starts from the beginning.")
     return True
 
 
-def _run(start: datetime, now: datetime) -> Dict[str, Any]:
-    return {"made_at": now, "starts_at": start, "settings": SETTINGS}
+def _run(pieces: List[Dict[str, Any]], start: datetime, now: datetime) -> Dict[str, Any]:
+    return {"made_at": now, "starts_at": start, "pieces": piece_ids(pieces), "settings": SETTINGS}
 
 
 def _confidence(pieces: List[Dict[str, Any]]) -> str:

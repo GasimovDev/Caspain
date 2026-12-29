@@ -18,16 +18,16 @@ from rasterio.warp import transform
 from scipy import ndimage
 
 from src.area.area import CRS
-from src.detection.conditions import (ADDRESS, EARLIER_RUNS, RUN_EVERY, ConditionsError, WeatherNotReady, find_fields,
-                                      nearest_sea, read_fields)
+from src.detection.conditions import (ADDRESS, EARLIER_RUNS, RUN_EVERY, WeatherNotReady, find_fields, nearest_sea,
+                                      read_fields)
 
 STEP = timedelta(hours=3)                                   # GFS has every third hour up to 16 days ahead
 LEFT, BOTTOM, RIGHT, TOP = 140_000, 4_030_000, 840_000, 5_250_000   # the whole Caspian, in metres
 GRID_M = 20_000                                             # a little finer than the model
-WEST, SOUTH, EAST, NORTH = 45.0, 35.0, 56.0, 48.0
+BOX = 45.0, 35.0, 56.0, 48.0                                # west, south, east, north
 MIDDLE = 51.0                                               # the longitude where north on the grid is true north
 RUNS_TO_TRY = 4
-AT_ONCE = 8
+AT_ONCE = 4                                                 # more take too much memory, because a file has the whole world
 
 
 @dataclass(frozen=True)
@@ -99,16 +99,12 @@ def _hour(moment: datetime, run: datetime) -> Tuple[np.ndarray, np.ndarray, np.n
             break
     else:
         raise WeatherNotReady(f"NOAA has no wind for {moment:%Y-%m-%d %H}:00 UTC.")
-    fields, grid = read_fields(address, places)
-    (left, top), (right, bottom) = ~grid @ (WEST, NORTH), ~grid @ (EAST, SOUTH)
-    rows, columns = slice(int(top), int(np.ceil(bottom))), slice(int(left), int(np.ceil(right)))
-    if left < 0 or top < 0 or bottom > fields["east"].shape[0] or right > fields["east"].shape[1]:
-        raise ConditionsError("The weather file does not cover the Caspian.")
-    nearest = nearest_sea(fields["land"][rows, columns])
+    fields, grid = read_fields(address, places, BOX)
+    nearest = nearest_sea(fields["land"])
     longitude, latitude, turn = _nodes()
     column, row = ~grid @ (longitude, latitude)
-    places_in = np.array([row - 0.5 - rows.start, column - 0.5 - columns.start])     # values belong to the middle of a square
-    east, north, ice = (ndimage.map_coordinates(fields[name][rows, columns][nearest], places_in, order=1, mode="nearest")
+    places_in = np.array([row - 0.5, column - 0.5])        # values belong to the middle of a square
+    east, north, ice = (ndimage.map_coordinates(fields[name][nearest], places_in, order=1, mode="nearest")
                         .astype(np.float32) for name in ("east", "north", "ice"))
     result = (east * np.cos(turn) - north * np.sin(turn), east * np.sin(turn) + north * np.cos(turn), ice)
     for values in result:

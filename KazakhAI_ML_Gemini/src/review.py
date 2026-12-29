@@ -144,13 +144,19 @@ def best_pass(pieces: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return max(passes, key=lambda one: sum(piece["area_km2"] for piece in one))
 
 
+def piece_ids(pieces: List[Dict[str, Any]]) -> List[int]:
+    return sorted(piece["patch_id"] for piece in pieces)
+
+
 def _rebuild(db: Database, incident_id: str) -> None:
     """Writes an incident from its pieces. Without any it is withdrawn, and keeps what was measured.
 
-    The forecast and the criticality belong to the pieces of before, so they go. The worker makes new ones.
+    The forecast and the criticality stay only if they were made for the same pieces. Otherwise the worker makes new ones.
     """
-    db.forget_forecast(incident_id)
     pieces = db.patches_of_incident(incident_id)
+    run = db.forecast_run(incident_id)
+    if run and run["pieces"] != piece_ids(pieces):
+        db.forget_forecast(incident_id)
     if not pieces:
         db.withdraw_incident(incident_id)
         return
