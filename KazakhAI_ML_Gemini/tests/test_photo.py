@@ -93,6 +93,16 @@ def test_other_kinds_are_no_find(look, name):
     assert result.patches == [] and result.result == "nothing_found"
 
 
+def test_plants_in_the_shallow_north_are_no_bloom(look):
+    """Expected: where the water is muddy on most days, plants grow on the bottom. They are no find, but the photo still shows them."""
+    north = (480_000, 5_100_000, 480_000 + SIDE * 20, 5_100_000 + SIDE * 20)
+    assert sea_mask(north).mean() > 0.99
+    assert look(photo(bounds=north, algae=PLACE)).patches == []
+    with rasterio.open(look.file) as file:
+        assert view(file, SCENE.captured_at, np.ones((50, 25), bool), Window(150, 100, 25, 50)).shares["algae"] == 1
+    assert [find.likely_type for find in look(photo(bounds=north, oil=PLACE)).patches] == ["oil"]
+
+
 def test_a_place_the_network_calls_cloud_was_not_seen(look):
     result = look(photo(cloud=PLACE))
     assert result.patches == []

@@ -21,7 +21,7 @@ from rasterio.features import shapes
 from rasterio.windows import from_bounds
 from scipy import ndimage
 
-from src.area.area import FOLDER as AREA_FOLDER
+from src.area.area import FOLDER as AREA_FOLDER, Bounds
 from src.images.ocean_colour import STEP_M, DayMap, map_bounds
 
 DETECTOR = "colour-map-2"           # change it with any number below, results keep this name
@@ -105,6 +105,18 @@ def normal_of(month: int) -> Normal:
     with rasterio.open(NORMAL_FILE) as file:
         stored = file.read([4 * (month - 1) + layer for layer in (1, 2, 3, 4)])
     return Normal(*np.where(stored > 0, stored / np.float32(5000) - 4, np.nan).astype(np.float32))
+
+
+def usually_clear(bounds: Bounds, step_m: float, month: int) -> np.ndarray:
+    """Where the water is clear on most days of a month, on any grid. Where that is not known, it says no."""
+    left, bottom, right, top = map_bounds()
+    with np.errstate(invalid="ignore"):
+        clear = np.pad(normal_of(month).mud <= np.log10(CLEAR_WATER), 1)        # the border stands for everything outside
+    cell = (top - bottom) / (clear.shape[0] - 2)
+    down = top - bounds[3] + step_m * (np.arange(round((bounds[3] - bounds[1]) / step_m)) + 0.5)
+    across = bounds[0] - left + step_m * (np.arange(round((bounds[2] - bounds[0]) / step_m)) + 0.5)
+    rows, columns = (np.clip(np.floor(along / cell).astype(int) + 1, 0, size - 1) for along, size in zip((down, across), clear.shape))
+    return clear[np.ix_(rows, columns)]
 
 
 def believable(found: DayMap) -> np.ndarray:

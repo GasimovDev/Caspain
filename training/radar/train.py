@@ -20,6 +20,7 @@ from typing import Optional, Sequence, Tuple
 import numpy as np
 import torch
 import torch.nn.functional as F
+from scipy import ndimage
 
 from images import KM2, SMALLEST_KM2, Images, read, with_ordinary
 from model import RadarNet
@@ -29,6 +30,17 @@ STEP = {"oil": 4, "lookalike": 3, "plain": 1, "ordinary": 4}    # images of each
 RATE, RATE_AGAIN = 2e-3, 7e-4                       # the second when it goes on from a trained network
 OIL_WEIGHT = 3.0
 LEAST = round(SMALLEST_KM2 / KM2)                   # pixels
+PASTED = 0.5                                        # of the ordinary images get a slick from another image
+DARKEST = np.array([-32, -38])[:, None, None]       # dB, of VV and VH. A slick does not get darker than that
+
+
+def with_slick(db: np.ndarray, known: np.ndarray, source: np.ndarray, oil: np.ndarray, source_known: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """An image with the slick of another one: it gets as much darker as the slick is darker than the sea around it."""
+    around = np.median(source[:, source_known & ~oil], axis=1)[:, None, None]
+    inside = np.maximum(ndimage.uniform_filter(oil.astype(np.float32), 3), 1e-3)
+    darker = np.stack([ndimage.uniform_filter(np.where(oil, band, 0), 3) / inside for band in source - around])
+    here = oil & known
+    return np.where(here, np.minimum(db, np.maximum(db + darker, DARKEST)), db).astype(np.float32), here
 
 
 def draw(images: Images, learn: dict, random: np.random.Generator) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -36,7 +48,11 @@ def draw(images: Images, learn: dict, random: np.random.Generator) -> Tuple[torc
     all_db, all_oil, all_known = [], [], []
     for number in np.concatenate([random.choice(learn[kind], STEP[kind], replace=False) for kind in learn]):
         turns, flip = random.integers(4), slice(None, None, -1 if random.random() < 0.5 else 1)
-        db, oil, known = (np.rot90(part, turns, (-2, -1))[..., flip] for part in (images.db[number].astype(np.float32), images.oil[number], images.known[number]))
+        db, oil, known = images.db[number].astype(np.float32), images.oil[number], images.known[number]
+        if images.kinds[number] == "ordinary" and random.random() < PASTED:
+            other = random.choice(learn["oil"])
+            db, oil = with_slick(db, known, images.db[other].astype(np.float32), images.oil[other], images.known[other])
+        db, oil, known = (np.rot90(part, turns, (-2, -1))[..., flip] for part in (db, oil, known))
         db = db + random.normal(0, 1.5) + random.normal(0, 0.5, (2, 1, 1))
         if random.random() < 0.3:                   # more grain, as with less averaging
             db = db + random.normal(0, random.uniform(0, 1.0), db.shape)

@@ -7,6 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent / "radar"))
 images = pytest.importorskip("images")
 from score import describe, measure, regions  # noqa: E402
+from train import with_slick  # noqa: E402
 
 
 def test_the_images_are_halved_by_power_and_vv_comes_first():
@@ -45,3 +46,22 @@ def test_finds_are_counted_by_image():
     assert (result["found"], result["alarm_lookalike"], result["alarm_plain"]) == (0.5, 0.5, 0)
     assert result["area_found"] == pytest.approx(169 / 3200) and result["area_right"] == pytest.approx(169 / 569)
     assert "oil found in 50%" in describe(marked, oil, kinds)
+
+
+def test_a_slick_from_a_public_image_can_lie_in_an_ordinary_one():
+    """Otherwise the network learns that images of the Caspian never have oil, whatever they show."""
+    random = np.random.default_rng(3)
+    side = 64
+    source = np.stack([random.normal(-14, 1, (side, side)), random.normal(-22, 1, (side, side))]).astype(np.float32)
+    slick = np.zeros((side, side), bool)
+    slick[20:40, 10:50] = True
+    source[:, slick] -= np.array([[8], [3]])
+    sea = np.stack([random.normal(-20, 1, (side, side)), random.normal(-28, 1, (side, side))]).astype(np.float32)
+    known = np.ones((side, side), bool)
+    known[:, 40:] = False
+    result, oil = with_slick(sea, known, source, slick, np.ones_like(slick))
+    assert (oil == (slick & known)).all()
+    assert (result[:, ~oil] == sea[:, ~oil]).all()                      # the rest stays as it was
+    darker = (sea - result)[:, oil].mean(axis=1)
+    assert darker == pytest.approx([8, 3], abs=1)
+    assert result[0, oil].std() == pytest.approx(1, abs=0.4)            # and the slick has the grain of its new image

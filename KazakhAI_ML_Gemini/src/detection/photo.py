@@ -2,7 +2,7 @@
 Looks through a colour photo with the trained network, which tells clean water, oil, algae, muddy
 water, floating things, solid things and clouds apart.
 
-A photo makes finds of oil and algae. Muddy water is no find by itself, because the north and the
+A photo makes finds of oil, and of algae where the water is normally clear. Muddy water is no find by itself, because the north and the
 river mouths are always muddy: only the daily maps know what is normal. But the photo helps to
 name the type of a find from radar or a map at the same place, so what it shows is kept as a small map.
 """
@@ -23,6 +23,7 @@ from scipy import ndimage
 
 from src.area.area import CRS, GRID_M, Bounds, sea_mask
 from src.detection.check import LEAST_CHECKABLE, CheckResult, PossibleSlick
+from src.detection.colour_map import usually_clear
 from src.detection.kind import ALGAE, MUD, OIL, PhotoView, likely_type
 from src.detection.network import Network, pieces
 from src.detection.picture import draw_photo
@@ -70,6 +71,8 @@ def look_through(photo: Photo, network: Network, target: Path) -> CheckResult:
     seen &= ~np.isin(kinds, hidden)
     kinds[~seen] = 0
     _save(kinds, photo, network, target)
+    if "algae" in chances:                  # plants on the bottom of the shallow, muddy north look like a bloom
+        chances["algae"][~usually_clear(photo.bounds, photo.step_m, photo.scene.captured_at.month)] = 0
 
     places = []
     for name, chance in chances.items():

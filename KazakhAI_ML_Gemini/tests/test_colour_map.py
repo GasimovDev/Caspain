@@ -164,6 +164,16 @@ def test_a_place_without_a_normal_is_not_judged():
     assert result.finds == [] and result.seen_share == 0 and result.no_normal == 1
 
 
+def test_where_the_water_is_usually_clear():
+    middle, north = (458_000, 4_500_000, 468_000, 4_510_000), (480_000, 5_100_000, 490_000, 5_110_000)
+    assert colour_map.usually_clear(middle, 20, 7).all() and not colour_map.usually_clear(north, 20, 7).any()
+    assert colour_map.usually_clear(middle, 20, 7).shape == (500, 500)
+    # On the grid of the normal maps, and nothing is known outside of it.
+    left, bottom, right, top = colour_map.map_bounds()
+    whole = colour_map.usually_clear((left - 5000, bottom, right, top + 2500), 2500, 7)
+    assert (whole[1:, 2:] == (colour_map.normal_of(7).mud <= np.log10(5))).all() and not whole[0].any() and not whole[:, :2].any()
+
+
 def test_every_month_has_a_normal_and_the_north_is_muddier_than_the_middle():
     sea = colour_map.watched_sea()
     for month in range(1, 13):
