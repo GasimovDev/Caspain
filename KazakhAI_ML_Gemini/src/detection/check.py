@@ -11,7 +11,7 @@ import shutil
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, Iterator, List, Optional
 
 import rasterio
 from rasterio.errors import RasterioError
@@ -20,6 +20,7 @@ from rasterio.warp import transform, transform_geom
 from src.area.area import CRS, GRID_M, near_shore
 from src.detection.conditions import conditions_at
 from src.detection.detector import CALM_DB, DETECTOR, STEP_M, Patch, brightness_of, find_patches, was_tested_on
+from src.detection.kind import UNKNOWN, likely_type
 from src.detection.picture import draw
 from src.images import files
 
@@ -38,10 +39,13 @@ class PossibleSlick:
     centre_lon: float
     area_km2: float
     length_km: float
-    contrast_db: float
-    wind_ms: float
+    contrast_db: Optional[float]    # only radar measures it
+    wind_ms: Optional[float]        # only looked up for radar
     score: int
     picture: bytes              # a PNG for the person who judges it
+    likely_type: str = UNKNOWN
+    type_confidence: Optional[str] = None
+    type_reasons: List[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -49,9 +53,9 @@ class CheckResult:
     result: str                 # possible_slicks, nothing_found or not_reliable
     checkable_share: float      # of the watched sea in the image's outline
     left_out: Dict[str, float]  # the rest of it, by reason
-    wind_low_ms: float
-    wind_high_ms: float
-    weather_source: str
+    wind_low_ms: Optional[float]
+    wind_high_ms: Optional[float]
+    weather_source: Optional[str]
     detector: str
     patches: List[PossibleSlick] = field(default_factory=list)
 
@@ -108,12 +112,13 @@ def _opened(image: Dict[str, Any]) -> Iterator[rasterio.DatasetReader]:
 def _on_the_map(file: rasterio.DatasetReader, patches: List[Patch]) -> List[PossibleSlick]:
     """The patches in longitude and latitude, each with its picture."""
     outlines = [transform_geom(CRS, "EPSG:4326", patch.outline, precision=5) for patch in patches]
-    slicks = []
+    slicks, kind = [], likely_type("radar")     # photos and maps of the same day are looked up later
     for number, (patch, outline) in enumerate(zip(patches, outlines)):
         (lon,), (lat,) = transform(CRS, "EPSG:4326", [patch.centre[0]], [patch.centre[1]])
         slicks.append(PossibleSlick(
             outline=outline, centre_lat=round(lat, 5), centre_lon=round(lon, 5), area_km2=round(patch.area_km2, 2),
             length_km=round(patch.length_km, 1), contrast_db=round(patch.contrast_db, 1),
             wind_ms=round(patch.wind_ms, 1), score=patch.score,
-            picture=draw(file, outline, outlines[:number] + outlines[number + 1:])))
+            picture=draw(file, outline, outlines[:number] + outlines[number + 1:]),
+            likely_type=kind.type, type_confidence=kind.confidence, type_reasons=kind.reasons))
     return slicks

@@ -1,0 +1,67 @@
+from datetime import datetime, timezone
+
+import pytest
+
+from src.detection.kind import RADAR_ONLY, MapView, PhotoView, likely_type
+
+WHEN = datetime(2026, 7, 13, 7, 26, tzinfo=timezone.utc)
+
+
+def photo(seen=0.9, **shares):
+    return PhotoView(WHEN, seen, shares)
+
+
+def sea_map(seen=0.9, chlorophyll=(2.0, 1.0), mud=(1.5, 1.1), temp=None, **shares):
+    return MapView(WHEN, seen, shares, *chlorophyll, *mud, temp)
+
+
+def test_radar_alone_is_a_weak_sign_of_oil():
+    kind = likely_type("radar")
+    assert (kind.type, kind.confidence, kind.reasons) == ("oil", "low", [RADAR_ONLY])
+
+
+@pytest.mark.parametrize("source, seen, expected", [
+    ("radar", photo(oil=0.7, water=0.3), ("oil", "high")),
+    ("photo", photo(oil=0.7, water=0.3), ("oil", "medium")),
+    ("radar", photo(algae=0.6), ("algae", "medium")),
+    ("radar", photo(muddy_water=0.9), ("muddy_water", "medium")),
+    ("radar", photo(oil=0.4, algae=0.3, water=0.3), ("oil", "low")),        # nothing covers most of it
+    ("radar", photo(seen=0.2, algae=0.9), ("oil", "low")),                  # mostly under clouds
+    ("photo", photo(water=1.0), ("unknown", None))])
+def test_a_photo_names_the_type(source, seen, expected):
+    kind = likely_type(source, seen)
+    assert (kind.type, kind.confidence) == expected
+
+
+@pytest.mark.parametrize("source, shares, expected", [
+    ("map", {"algae": 0.9}, ("algae", "medium")), ("map", {"muddy_water": 1.0}, ("muddy_water", "medium")),
+    ("radar", {"algae": 0.9}, ("algae", "medium")), ("radar", {"muddy_water": 0.9}, ("muddy_water", "low")),
+    ("radar", {}, ("oil", "low"))])
+def test_a_map_names_the_type(source, shares, expected):
+    kind = likely_type(source, None, sea_map(**shares))
+    assert (kind.type, kind.confidence) == expected
+
+
+def test_two_that_agree_make_it_sure():
+    kind = likely_type("map", photo(algae=0.8), sea_map(algae=0.9, chlorophyll=(31.0, 6.2), temp=26.4))
+    assert (kind.type, kind.confidence) == ("algae", "high")
+    assert kind.reasons == ["The colour photo of 13 July, 07:26 UTC shows algae on 80% of this place.",
+                            "Chlorophyll here is 6.2 times higher than normal for July (31 mg/m3).", "The water is 26 °C."]
+
+
+@pytest.mark.parametrize("source", ["radar", "photo", "map"])
+def test_two_that_disagree_make_it_unknown(source):
+    kind = likely_type(source, photo(oil=0.8), sea_map(algae=0.9))
+    assert (kind.type, kind.confidence) == ("unknown", None)
+    assert "do not agree" in kind.reasons[-1]
+
+
+def test_clean_water_and_normal_values_are_told_too():
+    kind = likely_type("radar", photo(water=0.95), sea_map())
+    assert (kind.type, kind.confidence) == ("oil", "low")
+    assert kind.reasons[1:] == ["The colour photo of 13 July, 07:26 UTC shows clean water here.",
+                                "Chlorophyll here is normal for July (2 mg/m3).", "Mud here is normal for July (1.5 g/m3)."]
+
+
+def test_a_map_under_clouds_says_nothing():
+    assert likely_type("radar", None, sea_map(seen=0.1, algae=1.0)).reasons == [RADAR_ONLY]

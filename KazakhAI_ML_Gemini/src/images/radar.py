@@ -106,7 +106,7 @@ def to_db(stored: np.ndarray) -> np.ndarray:
     return np.where(stored == 0, np.nan, stored / 500.0 - 60.0)
 
 
-class _Copernicus:
+class Copernicus:
     """Logs in, sends requests, repeats them when that can help, and counts the units."""
 
     def __init__(self, session: Any):
@@ -187,6 +187,10 @@ class _Copernicus:
             return request["output"]["width"] * request["output"]["height"] * UNITS_PER_PIXEL
 
 
+def crs_address(crs: str = CRS) -> str:
+    return f"http://www.opengis.net/def/crs/EPSG/0/{crs.split(':')[1]}"
+
+
 def _request(image: Mapping[str, Any], bounds: Bounds) -> Dict[str, Any]:
     def text(moment: datetime) -> str:
         return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -196,7 +200,7 @@ def _request(image: Mapping[str, Any], bounds: Bounds) -> Dict[str, Any]:
     return {
         "input": {
             "bounds": {"bbox": list(bounds),
-                       "properties": {"crs": f"http://www.opengis.net/def/crs/EPSG/0/{CRS.split(':')[1]}"}},
+                       "properties": {"crs": crs_address()}},
             "data": [{
                 "type": "sentinel-1-grd",
                 # The next image of the same pass starts the moment this one ends.
@@ -246,7 +250,7 @@ def fetch_image(image: Mapping[str, Any], target: Path, session: Any = None) -> 
     sea = sea_part(image["footprint"])
     if sea is None:
         raise RadarError("The image shows no watched sea.")
-    service = _Copernicus(session or requests.Session())
+    service = Copernicus(session or requests.Session())
     try:
         with_data = _download(service, image, sea.bounds, target)
         valid_share = min(1.0, with_data * GRID_M ** 2 / 1e6 / sea.area_km2)
@@ -259,7 +263,7 @@ def fetch_image(image: Mapping[str, Any], target: Path, session: Any = None) -> 
     return FetchResult(units_spent=service.units_spent, valid_share=round(valid_share, 3))
 
 
-def _download(service: _Copernicus, image: Mapping[str, Any], bounds: Bounds, target: Path) -> int:
+def _download(service: Copernicus, image: Mapping[str, Any], bounds: Bounds, target: Path) -> int:
     """Writes the file piece by piece. Returns the number of pixels with data."""
     left, bottom, right, top = bounds
     width, height = round((right - left) / GRID_M), round((top - bottom) / GRID_M)

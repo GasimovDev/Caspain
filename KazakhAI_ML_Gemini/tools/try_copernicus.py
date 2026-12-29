@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.area.area import CRS, GRID_M, sea_mask, sea_part  # noqa: E402
 from src.images.catalogue import find_images  # noqa: E402
-from src.images.radar import RadarError, _Copernicus, _request, _unpack, to_db  # noqa: E402
+from src.images.radar import Copernicus, RadarError, _request, _unpack, to_db  # noqa: E402
 
 BOX_M = 10_000
 BOX_PIXELS = BOX_M // GRID_M
@@ -92,7 +92,7 @@ def main():
     try_currents(session)
     failed = False
     try:
-        service = _Copernicus(session)
+        service = Copernicus(session)
         for name, images in choices.items():
             if not any(try_image(service, image) for image in images):
                 print(f"{name}: no image with a box of open sea")

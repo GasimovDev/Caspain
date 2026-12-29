@@ -1,0 +1,142 @@
+"""
+Daily maps of the watched sea: chlorophyll, mud and water temperature, measured by Sentinel-3.
+
+They come from the same Copernicus service as the radar images, and share its monthly quota.
+A map covers the whole watched sea with one request. Under clouds there is nothing.
+
+Chlorophyll shows algae. Mud is all matter that floats in the water ("total suspended matter").
+Both are worked out by the neural network of the European Space Agency for coastal water.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import tarfile
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from functools import lru_cache
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import rasterio
+import requests
+from rasterio.enums import Resampling
+from rasterio.errors import RasterioError
+from rasterio.io import MemoryFile
+
+from src.area.area import CRS, FOLDER, Bounds
+from src.images.radar import Copernicus, crs_address
+
+STEP_M = 500
+HEAT_STEP_M = 1000              # the sensor for heat sees no finer
+NORMAL_STEP_M = 2500            # of the maps of what is normal. The service gives no more than 3000
+BOX_M = 5000                    # the box around the sea is a multiple of this, so that all three fit into it
+KELVIN = 273.15
+
+# Runs at Copernicus for every pixel. A value of 0 means that nothing was seen, because of clouds, land,
+# strong glare, or no pass. Chlorophyll (mg/m3) and mud (g/m3) come as their logarithm to base 10.
+COLOUR_SCRIPT = """//VERSION=3
+function setup() {
+  return {input: ["CHL_NN", "TSM_NN", "dataMask"], output: {id: "default", bands: 2, sampleType: "UINT16"}};
+}
+function level(value) { return Math.min(65535, Math.max(1, Math.round((value + 4) * 5000))); }
+function evaluatePixel(s) {
+  return s.dataMask === 1 && isFinite(s.CHL_NN) && isFinite(s.TSM_NN) ? [level(s.CHL_NN), level(s.TSM_NN)] : [0, 0];
+}
+function updateOutputMetadata(scenes, inputMetadata, outputMetadata) {
+  outputMetadata.userData = {times: scenes.tiles.map(tile => tile.date)};
+}
+"""
+# Two bands of heat radiation. The air dims them differently, so that both together give the temperature of the water.
+HEAT_SCRIPT = """//VERSION=3
+function setup() {
+  return {input: ["S8", "S9", "dataMask"], output: {id: "default", bands: 2, sampleType: "UINT16"}};
+}
+function evaluatePixel(s) { return s.dataMask === 1 && s.S9 > 0 ? [Math.round(s.S8 * 100), Math.round(s.S9 * 100)] : [0, 0]; }
+"""
+
+
+class MapError(RuntimeError):
+    """A map could not be read. The message is safe to log."""
+
+
+@dataclass(frozen=True)
+class DayMap:
+    """What Sentinel-3 saw on one day. NaN where it saw nothing. The first row is the north."""
+
+    day: date
+    captured_at: Optional[datetime]     # the first pass. None if nothing was seen
+    chlorophyll: np.ndarray             # log10 of mg/m3
+    mud: np.ndarray                     # log10 of g/m3
+    bounds: Bounds
+    step_m: int
+    units_spent: float
+
+
+@lru_cache(maxsize=1)
+def map_bounds() -> Bounds:
+    """A box around all watched sea, on a grid of 5 km."""
+    with rasterio.open(FOLDER / "sea_mask.tif") as file:
+        by = BOX_M // int(file.res[0])
+        shape = -(-file.height // by), -(-file.width // by)
+        seen = file.read(1, out_shape=shape, window=((0, shape[0] * by), (0, shape[1] * by)), boundless=True,
+                         resampling=Resampling.nearest) > 0
+        left, top = file.bounds.left, file.bounds.top
+    rows, columns = np.flatnonzero(seen.any(axis=1)), np.flatnonzero(seen.any(axis=0))
+    return tuple(float(side) for side in (left + (columns[0] - 1) * BOX_M, top - (rows[-1] + 2) * BOX_M,
+            left + (columns[-1] + 2) * BOX_M, top - (rows[0] - 1) * BOX_M))
+
+
+def _ask(service: Copernicus, kind: str, script: str, day: date, bounds: Bounds, step_m: int,
+         more: Dict[str, Any]) -> Tuple[np.ndarray, List[str]]:
+    width, height = round((bounds[2] - bounds[0]) / step_m), round((bounds[3] - bounds[1]) / step_m)
+    asked = {
+        "input": {"bounds": {"bbox": list(bounds), "properties": {"crs": crs_address(CRS)}},
+                  "data": [{"type": kind, "dataFilter": {
+                      "timeRange": {"from": f"{day}T00:00:00Z", "to": f"{day}T23:59:59Z"}, **more}}]},
+        "output": {"width": width, "height": height,
+                   "responses": [{"identifier": "default", "format": {"type": "image/tiff"}},
+                                 {"identifier": "userdata", "format": {"type": "application/json"}}]},
+        "evalscript": script}
+    content = service.process(asked)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(content)) as tar:
+            tiff = tar.extractfile("default.tif").read()
+            told = json.loads(tar.extractfile("userdata.json").read() or b"{}")
+        with MemoryFile(tiff) as memory, memory.open(driver="GTiff") as file:
+            pixels = file.read()
+    except (tarfile.TarError, KeyError, TypeError, ValueError, RasterioError) as exc:
+        raise MapError(f"The map from Copernicus could not be read: {type(exc).__name__}") from None
+    if pixels.shape != (2, height, width) or pixels.dtype != np.uint16:
+        raise MapError("The map from Copernicus could not be read: unexpected size or type")
+    return pixels, [str(when) for when in told.get("times", [])]
+
+
+def fetch_colour(day: date, step_m: int = STEP_M, session: Any = None) -> DayMap:
+    """Chlorophyll and mud on one day (UTC). Raises MapError or RadarError."""
+    service, bounds = Copernicus(session or requests.Session()), map_bounds()
+    pixels, times = _ask(service, "sentinel-3-olci-l2", COLOUR_SCRIPT, day, bounds, step_m, {})
+    values = np.where(pixels > 0, pixels / np.float32(5000) - 4, np.nan).astype(np.float32)
+    first = min((_moment(text) for text in times), default=None) if pixels.any() else None
+    return DayMap(day, first, values[0], values[1], bounds, step_m, service.units_spent)
+
+
+def fetch_heat(day: date, session: Any = None) -> Tuple[np.ndarray, float]:
+    """The temperature of the water in degrees Celsius at about 10 in the morning, and the units it cost.
+
+    It also has values on top of clouds, which are cold. Only use it where the colour map of the day saw the water.
+    """
+    service = Copernicus(session or requests.Session())
+    pixels, _ = _ask(service, "sentinel-3-slstr", HEAT_SCRIPT, day, map_bounds(), HEAT_STEP_M,
+                     {"orbitDirection": "DESCENDING"})
+    near, far = pixels / np.float32(100)
+    # The usual "split window": the more the two bands differ, the more the air has dimmed them.
+    warmth = near + 1.0 + 1.5 * (near - far) - KELVIN
+    return np.where(pixels[1] > 0, warmth, np.nan).astype(np.float32), service.units_spent
+
+
+def _moment(text: str) -> datetime:
+    moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
