@@ -26,9 +26,9 @@ class Sea:
     def part(top, left, height, width, scale=KM / 2):
         return (slice(round(top * scale), round((top + height) * scale)),
                 slice(round(left * scale), round((left + width) * scale)))
-    def look(self):
+    def look(self, **options):
         vv = np.where(self.no_data, 0, levels(self.db + self.grain)).astype(np.uint16)
-        return find_patches(*brightness_of(vv), self.shore, self.wind.astype(np.float32), self.ice.astype(np.float32), PLACE)
+        return find_patches(*brightness_of(vv), self.shore, self.wind.astype(np.float32), self.ice.astype(np.float32), PLACE, **options)
 
 def line(**options):
     return Sea(**options).darken(10, 20, 20, 0.8, by=5)

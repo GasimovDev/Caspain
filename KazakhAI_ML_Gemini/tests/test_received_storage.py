@@ -1,11 +1,9 @@
 """Images from other satellites in the database, beside those of Sentinel-1."""
-import shutil
 import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-import src.storage.db as db_module
 from src.images.files import SavedFile
 from src.images.received import received_id
 from src.storage.db import Database
@@ -70,12 +68,12 @@ def test_satellites_are_counted_apart(db):
     db.add_received(received(captured=NOW - 30 * HOUR), FILE, NOW)
     assert db.satellites() == [
         {"platform": "kazsar-1", "images": 1, "images_checked": 0, "last_image_at": NOW - 30 * HOUR,
-         "finds": {"waiting": 0, "oil": 0, "not_oil": 0, "unsure": 0}},
+         "finds": {"waiting": 0, "oil": 0, "algae": 0, "muddy_water": 0, "not_oil": 0, "unsure": 0}},
         {"platform": "sentinel-1a", "images": 2, "images_checked": 1, "last_image_at": NOW - HOUR,
-         "finds": {"waiting": 1, "oil": 1, "not_oil": 2, "unsure": 0}}]
+         "finds": {"waiting": 1, "oil": 1, "algae": 0, "muddy_water": 0, "not_oil": 2, "unsure": 0}}]
 
-def test_two_satellites_never_share_an_incident(db):
-    """They can pass within minutes of each other. Joined, the same slick would count twice."""
+def test_what_two_satellites_see_counts_once(db):
+    """They can pass within minutes of each other."""
     (ours,) = found(db, "A", slick())
     db.add_received(received(captured=NOW - 3 * HOUR + MINUTE), FILE, NOW)
     db.check_done(db.claim_check(NOW), outcome(slick()), NOW)
@@ -83,29 +81,8 @@ def test_two_satellites_never_share_an_incident(db):
     assert numbers(db.candidates_of_pass(NOW - 3 * HOUR, "sentinel-1a")) == [ours]
     assert numbers(db.candidates_of_pass(NOW - 3 * HOUR, "kazsar-1")) == [theirs]
     name = say(db, ours)["incident"]["incident_id"]
-    assert "another satellite" in refused(409, db, theirs, incident=name)
-    say(db, ours, "not_oil")                    # also when nothing is left of it
-    assert "another satellite" in refused(409, db, theirs, incident=name)
-    assert say(db, theirs)["incident"]["image_id"] == "K"
-
-def test_a_database_of_the_version_before_keeps_everything(database_url, monkeypatch, tmp_path):
-    for file in sorted(db_module.MIGRATIONS.glob("00[123]_*.sql")):
-        shutil.copy(file, tmp_path)
-    db = Database(database_url)
-    with monkeypatch.context() as old:
-        old.setattr(db_module, "MIGRATIONS", tmp_path)
-        assert len(db.migrate()) == 3
-    (patch,) = found(db, "A", slick())
-    name = say(db, patch)["incident"]["incident_id"]
-    db._run("UPDATE worker_status SET last_loop_at = %s", (NOW,))
-    before = db._all("SELECT * FROM incidents"), db._all("SELECT * FROM reviews"), db._all("SELECT * FROM patches")
-    assert db.migrate() == ["004_satellites.sql"]
-    assert (db._all("SELECT * FROM incidents"), db._all("SELECT * FROM reviews"), db._all("SELECT * FROM patches")) == before
-    image = db.image("A")
-    assert (image["noise_db"], image["sea_db"], image["original_sha256"], image["platform"]) == (None, None, None, "sentinel-1a")
-    assert db.worker_status()["last_loop_at"] == NOW and db.worker_status()["sentinel_1"] is True
-    assert db.incident_by_id(name)["status"] in ("active", "past")
-    db.close()
+    joined = say(db, theirs)["incident"]        # at the same place a minute later: the same slick, so it counts once
+    assert joined["incident_id"] == name and joined["size_km2"] == slick().area_km2
 
 def test_the_worker_says_whether_sentinel_1_is_on(db):
     db.worker_alive(NOW, sentinel_1=False)

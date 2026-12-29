@@ -1,6 +1,6 @@
 """
-The worker: finds new radar images, downloads them, looks for possible slicks in them, and
-keeps weather and risk fresh.
+The worker: finds new radar images, downloads them, looks for possible slicks in them, does the
+same with colour photos and daily maps of the water, and keeps weather and risk fresh.
 
     python -m src.worker                                      runs until it is stopped
     python -m src.worker --from 2025-08-16 --to 2025-08-18    fetches a past period and ends
@@ -10,7 +10,7 @@ use the same database. All its state is there, so it can be stopped at any momen
 second one can run beside it.
 
 With SENTINEL_1=off it leaves Copernicus alone, and only looks through the images that others
-send to the API.
+send to the API. PHOTOS=off and MAPS=off do the same for the photos and the maps.
 """
 
 from __future__ import annotations
@@ -22,15 +22,22 @@ import signal
 import sys
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from src.detection.check import CheckError, check_image
 from src.detection.conditions import ConditionsError, WeatherNotReady
+from src.detection.day_map import DayRead, check_day
+from src.detection.evidence import name_finds
+from src.detection.network import CHECKSUMS, load
+from src.detection.photo import check_photo
 from src.images import files
-from src.images.catalogue import CatalogueError, Found, find_images, search_window
-from src.images.radar import FetchResult, LoginError, RadarError, ServiceError, fetch_image
+from src.images.catalogue import CatalogueError, CatalogueImage, Found, find_images, search_window
+from src.images.ocean_colour import list_days
+from src.images.radar import FetchResult, LoginError, RadarError, ServiceError, fetch_image, has_login
+from src.images.sentinel2 import PhotoError, list_photos
 from src.ingestion.weather_ingest import ingest_weather
 from src.pipeline.bootstrap import run_full_refresh
 from src.storage.db import Database, DatabaseError, open_database
@@ -46,12 +53,20 @@ PAUSE = timedelta(minutes=10)
 REFUSED_WAITS = 3 * PAUSE
 # Seconds between tries to note a finished download. A database restart takes less than their sum.
 NOTE_PAUSES = (5, 15, 40)
-# Copernicus gives 10,000 processing units a month for free.
+# Photos and maps appear within a day. Those of the days before are looked for again, in case something was away.
+LOOK_BACK = timedelta(days=3)
+# Copernicus gives at least 10,000 processing units a month for free.
 MONTHLY_UNITS = 9000
 
 
 class Stopped(BaseException):
     """The program was asked to stop. Not an Exception, so nothing else catches it."""
+
+
+def _switch(name: str) -> Tuple[bool, Optional[str]]:
+    """Whether a setting is on, and what is wrong with it."""
+    setting = os.environ.get(name, "").strip().lower()
+    return setting != "off", None if setting in ("", "on", "off") else f"{name} must be on or off. Until then it counts as on."
 
 
 def refresh_everything(db: Database) -> None:
@@ -73,9 +88,26 @@ class Worker:
         self._check = check or check_image
         self._next_search = self._next_refresh = self._paused_until = datetime.min.replace(tzinfo=timezone.utc)
         self.problem: Optional[str] = None  # the last one that was reported
-        setting = os.environ.get("SENTINEL_1", "").strip().lower()
-        self.sentinel_1 = setting != "off"
-        self._wrong_setting = setting not in ("", "on", "off")
+        self.sentinel_1, *wrong = _switch("SENTINEL_1")
+        photos, wrong_photos = _switch("PHOTOS")
+        maps, wrong_maps = _switch("MAPS")
+        self._wrong_settings = [text for text in (*wrong, wrong_photos, wrong_maps) if text]
+        networks = {name: load(name) for name in ("radar", "photo")}
+        self.networks = {name: network.name for name, network in networks.items() if network}
+        # Only a network that belongs to this version is missed.
+        if photos and "photo" in CHECKSUMS and not networks["photo"]:
+            self._wrong_settings.append("The network for photos cannot be used, so photos are switched off.")
+        if "radar" in CHECKSUMS and not networks["radar"]:
+            self._wrong_settings.append("The network for radar images cannot be used, so there is no second opinion on finds.")
+        # What reads a photo or a map, and looks through it at once. The maps come from Copernicus, the photos do not.
+        self.readers: Dict[str, Callable[[Dict[str, Any], Path, Path], DayRead]] = {}
+        if maps and has_login():
+            self.readers["map"] = lambda image, folder, target: check_day(
+                date.fromisoformat(image["image_id"].removeprefix("S3-")), target)
+        if photos and networks["photo"]:
+            self.readers["photo"] = lambda image, folder, target: DayRead(
+                check_photo(image["image_id"], networks["photo"], folder, target), image["captured_at"], 0.0)
+        self.list_photos, self.name_finds = list_photos, name_finds
         # Copernicus may refuse everything, or fail on one image. We know which when another
         # image works: those refused before it are then to blame themselves.
         self._refused: Set[str] = set()
@@ -97,16 +129,18 @@ class Worker:
                 time.sleep(REST_SECONDS)
 
     def tick(self) -> bool:
-        """Does what is due, with at most one download and one check. True if there may be more to do."""
+        """Does what is due, with at most one radar image, one check, one map and one photo. True if there may be
+        more to do."""
         now = self._clock()
-        self._db.worker_alive(now, self.sentinel_1)
+        self._db.worker_alive(now, self.sentinel_1, "photo" in self.readers, "map" in self.readers, self.networks)
         self._db.recover_stuck(now)
         if now >= self._next_search:
             self._next_search = now + SEARCH_EVERY
-            if self._wrong_setting:
-                self._report("SENTINEL_1 must be on or off. Until then it counts as on.")
+            for problem in self._wrong_settings:
+                self._report(problem)
             if self.sentinel_1:
                 self._search(now)
+            self._list_others(now - LOOK_BACK, now)
         if now >= self._next_refresh:
             self._next_refresh = now + REFRESH_EVERY
             try:
@@ -115,19 +149,26 @@ class Worker:
                 logger.exception("Refresh failed.")
                 self._report(f"The weather and risk refresh failed: {type(exc).__name__}")
         downloaded = self.sentinel_1 and self._download_next()
-        return self._check_next() or downloaded
+        busy = self._check_next() or downloaded
+        for source in self.readers:
+            busy = self._read_next(source) or busy
+        return busy
 
     def run_period(self, start: datetime, end: datetime) -> Dict[str, int]:
         """Fetches and checks the images taken in a period, also those given up before. Counts the
-        downloads by status."""
+        downloads of radar images by status."""
         self._db.recover_stuck(self._clock())
         if self.sentinel_1:
             self._add(self._find(start, end))
+        self._list_others(start, end)
         self._db.retry_failed(start, end)
         while self.sentinel_1 and self._download_next(period=(start, end)):
             pass
         while self._check_next(period=(start, end)):
             pass
+        for source in self.readers:
+            while self._read_next(source, period=(start, end)):
+                pass
         return self._db.count_images((start, end))
 
     def _report(self, problem: str) -> None:
@@ -156,12 +197,28 @@ class Worker:
         self._db.search_done(now)
         logger.info(f"Catalogue searched: {len(found.images)} images, {new} new.")
 
-    def _download_next(self, period: Optional[Tuple[datetime, datetime]] = None) -> bool:
-        """Downloads one waiting image. False if nothing can be downloaded right now."""
-        now = self._clock()
-        if now < self._paused_until or not self._db.image_waiting(now, period):
+    def _list_others(self, start: datetime, end: datetime) -> None:
+        """Puts the photos and maps of a period on the list."""
+        if "map" in self.readers:
+            self._db.add_images(list_days(start, end, self._clock()), "map")
+        if "photo" in self.readers:
+            try:
+                known = {_same_photo(name) for name in self._db.photos_between(start, end)}
+                photos = [photo for photo in self.list_photos(start, end) if _same_photo(photo.image_id) not in known]
+                new = self._db.add_images(photos, "photo")
+                logger.info(f"Photo archive searched: {new} new.")
+            except PhotoError as exc:
+                self._report(str(exc))
+            except Exception as exc:
+                logger.exception("Photo search failed.")
+                self._report(f"The photo search failed: {type(exc).__name__}")
+
+    def _may_fetch(self, source: str, now: datetime, period: Optional[Tuple[datetime, datetime]]) -> bool:
+        """Whether an image waits, and nothing is in the way of keeping it."""
+        from_copernicus = source != "photo"
+        if (from_copernicus and now < self._paused_until) or not self._db.image_waiting(now, period, source):
             return False
-        if self._db.units_this_month(now) >= MONTHLY_UNITS:
+        if from_copernicus and self._db.units_this_month(now) >= MONTHLY_UNITS:
             self._report("Monthly Copernicus quota reached.")
             return False
         try:
@@ -169,8 +226,42 @@ class Worker:
         except files.FileError as exc:
             self._pause(str(exc))
             return False
-        image = self._db.claim_image(now, period)
-        if image is None:  # another worker was faster
+        return True
+
+    def _read_next(self, source: str, period: Optional[Tuple[datetime, datetime]] = None) -> bool:
+        """Reads one waiting photo or map and looks through it. False if none can be read right now."""
+        now = self._clock()
+        image = self._db.claim_image(now, period, source) if self._may_fetch(source, now, period) else None
+        if image is None:
+            return False
+        name, units = image["image_id"], 0.0
+        try:
+            with tempfile.TemporaryDirectory(prefix=f"{source}-") as folder:
+                path = Path(folder) / "result.tif"
+                read = self.readers[source](image, Path(folder), path)
+                units = read.units_spent
+                saved = files.save(path, files.image_key(path, name, read.captured_at, source))
+        except BaseException as exc:
+            return self._not_stored(image, exc, getattr(exc, "units_spent", units))
+        self._db.image_read(image, saved, units, read.found, self._clock(), read.captured_at)
+        logger.info(f"{name} read: {read.found.result}, {len(read.found.patches)} finds, "
+                    f"{read.found.checkable_share:.0%} of the sea could be judged.")
+        self._name_finds(read.captured_at)
+        return True
+
+    def _name_finds(self, moment: datetime) -> None:
+        """The new image may say more about the finds of about the same time."""
+        try:
+            self.name_finds(self._db, moment)
+        except Exception as exc:
+            logger.exception("Naming the types failed.")
+            self._report(f"The types of the finds could not be named: {type(exc).__name__}")
+
+    def _download_next(self, period: Optional[Tuple[datetime, datetime]] = None) -> bool:
+        """Downloads one waiting image. False if nothing can be downloaded right now."""
+        now = self._clock()
+        image = self._db.claim_image(now, period) if self._may_fetch("radar", now, period) else None
+        if image is None:
             return False
 
         units = 0.0
@@ -211,7 +302,7 @@ class Worker:
             self._db.release_image(image, units, next_try=self._clock() + REFUSED_WAITS)
             self._pause(str(exc))
             return False
-        if isinstance(exc, (RadarError, files.FileError)):
+        if isinstance(exc, (RadarError, PhotoError, files.FileError)):
             reason = str(exc)
             logger.warning(f"{name}: {reason}")
         else:
@@ -244,6 +335,7 @@ class Worker:
         self._db.check_done(image, found, self._clock())
         logger.info(f"{name} checked: {found.result}, {len(found.patches)} patches, "
                     f"{found.checkable_share:.0%} of the sea could be judged.")
+        self._name_finds(image["captured_at"])
         return True
 
     def _not_checked(self, image: Dict[str, Any], exc: Exception) -> None:
@@ -261,6 +353,12 @@ class Worker:
     def _pause(self, problem: str) -> None:
         self._report(problem)
         self._paused_until = self._clock() + PAUSE
+
+
+def _same_photo(image_id: str) -> Tuple[str, str, str]:
+    """Satellite, time and tile. A photo that was processed again keeps them, and gets another ID."""
+    parts = image_id.split("_")
+    return parts[0], parts[2], parts[5]
 
 
 def what_is_missing(counts: Dict[str, int], problem: Optional[str],
@@ -316,11 +414,13 @@ def main(arguments: Optional[List[str]] = None) -> None:
             worker.run()
         counts = worker.run_period(options.start, options.end)
         checks = db.count_checks((options.start, options.end))
+        others = {source: db.count_images((options.start, options.end), source) for source in worker.readers}
         if not worker.sentinel_1:
             print("Sentinel-1 is switched off by SENTINEL_1, so no images were fetched.")
-        for title, numbers in (("Images", counts), ("Checks", checks)):
+        for title, numbers in (("Images", counts), ("Checks", checks), *((f"{name.title()}s", others[name]) for name in others)):
             print(f"{title}: " + (", ".join(f"{count} {state}" for state, count in numbers.items()) or "none"))
-        sys.exit(what_is_missing(counts, worker.problem, checks))
+        everything = sum((Counter(numbers) for numbers in (counts, *others.values())), Counter())
+        sys.exit(what_is_missing(everything, worker.problem, checks))
     except CatalogueError as exc:
         sys.exit(str(exc))
     except Stopped:

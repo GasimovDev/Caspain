@@ -26,8 +26,8 @@ def test_every_setting_is_in_the_guides():
     root = REPO / "KazakhAI_ML_Gemini"
     code = "".join(p.read_text(encoding="utf-8") for d in ("api", "src", "run.py")
                    for p in ([root / d] if d.endswith(".py") else (root / d).rglob("*.py")))
-    settings = set(re.findall(r'environ(?:\.get\(|\[)"([A-Z_]+)"', code))
-    assert {"DATABASE_URL", "BUCKET", "CDSE_CLIENT_SECRET"} <= settings
+    settings = set(re.findall(r'(?:environ(?:\.get\(|\[)|_switch\()"([A-Z_0-9]+)"', code))
+    assert {"DATABASE_URL", "BUCKET", "CDSE_CLIENT_SECRET", "SENTINEL_1", "PHOTOS", "MAPS"} <= settings
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     hosting = (REPO / "docs" / "deploy-railway.md").read_text(encoding="utf-8")
     assert [s for s in sorted(settings) if f"`{s}`" not in readme] == []
@@ -45,8 +45,8 @@ def test_frontend_guide_describes_an_image(client, db):
     for field in [*body, *body["image"], *body["image"]["check"], *body["image"]["check"]["left_out"],
                   *body["possible_slicks"][0], *stats]:
         assert f'"{field}"' in text, field
-    assert client.get("/api/v1/health").json()["api_version"] == "3.4.0"
-    assert '"api_version": "3.4.0"' in text and "What changed in 3.4.0" in text
+    assert client.get("/api/v1/health").json()["api_version"] == "3.5.0"
+    assert '"api_version": "3.5.0"' in text and "What changed in 3.5.0" in text
 
 def test_frontend_guide_describes_finds_and_incidents(client, db, monkeypatch):
     from test_candidates_api import ANNA, PASS, say, with_slicks
@@ -69,7 +69,8 @@ def test_frontend_guide_describes_the_satellites(client, db):
     store_image(db, "X", DAY)
     text = (REPO / "frontend_integ.md").read_text(encoding="utf-8")
     body, health = client.get("/api/v1/satellites").json(), client.get("/api/v1/health").json()
-    fields = [*body, *body["satellites"][0], *body["satellites"][0]["finds"], *health, *health["images"]]
+    fields = [*body, *body["satellites"][0], *body["satellites"][0]["finds"], *health, *health["images"],
+              *health["active_models"], *health["photos"], *health["maps"]]
     assert [field for field in fields if f'"{field}"' not in text] == [] and "`POST /images`" in text
 
 def owners_guide():

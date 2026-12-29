@@ -5,9 +5,9 @@ The backend is four parts in one Railway project:
 | Part | What it is |
 | :--- | :--- |
 | Database | Railway's PostgreSQL. Holds everything except the radar images: also the pictures of the finds, about 50 MB a month. |
-| Bucket | Railway's file storage. Holds the radar images, at most 4.4 GB more each month. |
+| Bucket | Railway's file storage. Holds the radar images and small files for photos and maps, at most 4.5 GB more each month. |
 | `api` | A service built from this repo. Answers the frontend. |
-| `worker` | A second service from the same repo with another start command. Fetches images and weather, and looks for possible slicks. |
+| `worker` | A second service from the same repo with another start command. Fetches radar images, colour photos, daily maps and weather, and looks for pollution in them. |
 
 Do the steps in this order. Everything is set on the Railway website, because Railway
 supports `railway.toml` files only until 1 January 2027, and only for older services
@@ -75,7 +75,9 @@ Never put any of these in the repo or in a chat.
    | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
    | `CDSE_CLIENT_ID` | Client ID from Copernicus |
    | `CDSE_CLIENT_SECRET` | Client secret from Copernicus |
-   | `SENTINEL_1` | Leave it out. `off` works without Sentinel-1 and without the two Copernicus lines, see step 9. |
+   | `SENTINEL_1` | Leave it out. `off` works without the radar images of Sentinel-1, see step 9. |
+   | `PHOTOS` | Leave it out. `off` works without colour photos. |
+   | `MAPS` | Leave it out. `off` works without the daily maps of chlorophyll, mud and temperature. |
    | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `30`. Gives the worker time to hand back a half-finished image when it is replaced. |
 
 3. Open the bucket, then **Credentials**, then **Add to Service**, and pick `worker`. Do not choose read-only
@@ -99,6 +101,9 @@ Press **Deploy**, wait a few minutes and open `https://<your address>/api/v1/hea
 | `images.last_search_at` | A time in the last 30 minutes | The catalogue cannot be reached. See `images.last_error`. |
 | `images.waiting` | Goes down over the first hour | See `images.last_error`. It names a wrong login, a bucket problem, a used-up quota or a service that is away. The worker goes on by itself once that is solved. |
 | `images.failed` | 0 | These images were tried five times and given up. `/api/v1/images?status=failed` says why. Step 7 tries them again. |
+| `photos.status`, `photos.last_captured_at` | `on`, and a time in the last three days | `off` means that `PHOTOS` is `off`, or that the network could not be read. The worker's log says why. |
+| `photos.waiting` | Goes down over the first hours | About 60 photos wait after the first start, and the worker reads one a minute. |
+| `maps.status`, `maps.last_captured_at` | `on`, and yesterday or today | `off` means that `MAPS` is `off` or that the Copernicus login is missing. The map of a day is fetched after 12:00 UTC. |
 | `database_counts.checks_waiting` | Goes down to 0 | The search for possible slicks waits for the wind, which comes a few hours after the image at the latest. `/api/v1/images` gives the reason for each image. |
 | `database_counts.checks_failed` | 0 | These images could not be looked through. `/api/v1/images?result=failed` says why. Step 7 tries them again. |
 | `reviewing.status` | `ready` after step 8 | The `api` log says what is wrong with `REVIEWER_KEYS`. |
@@ -113,7 +118,7 @@ The first start fetches the images of the last two to three days. After that the
 
 ## 7. Fetch a past period
 
-This also looks for possible slicks in it, and gives images that were given up a new chance. It needs the [Railway CLI](https://docs.railway.com/cli) on
+This fetches radar images, photos and maps, looks through them, and gives images that were given up a new chance. It needs the [Railway CLI](https://docs.railway.com/cli) on
 your computer, a program for the terminal. Set it up once:
 
 ```bash
@@ -133,7 +138,7 @@ It uses the same monthly quota as the new images.
 
 ## 8. Let people judge the finds
 
-Every find waits for a person. Only when somebody calls it oil does it become an incident.
+Every find waits for a person. Only when somebody calls it oil, algae or muddy water does it become an incident.
 
 **Give each reviewer a key**
 
@@ -157,16 +162,20 @@ To take a key away, delete that part from the setting and deploy again. The answ
 **How a reviewer answers, until there is a screen for it**
 
 1. Open `https://<your address>/api/v1/candidates` for the list. Note the `patch_id` of a find.
-2. Open `https://<your address>/api/v1/candidates/<patch_id>/image`. On the left is the radar image, on the right the
-   same with the find in red and others in blue. The yellow bar is 10 km long.
+2. Open `https://<your address>/api/v1/candidates/<patch_id>/image`. On the left is the radar image, photo or map, on
+   the right the same with the find in red and others in blue. The yellow bar is 10 km long. The list also says what found
+   it (`source`), and which type is likely and why. `network_agrees` `true` means that a trained network also takes it
+   for oil: look at those first, but `false` does not mean that it is none.
 3. Open `https://<your address>/docs`, press **Authorize**, paste your key and press **Authorize** again.
 4. Open `POST /api/v1/candidates/{patch_id}/review`, press **Try it out**, enter the number, and keep only the lines
    you need in the body, for example `{"answer": "not_oil"}`. Then press **Execute**.
 
 | Answer | When |
 | :--- | :--- |
-| `oil` | A clear dark shape with sharp edges: a line behind a ship, or a spot that starts at a platform |
-| `not_oil` | Calm water near the shore, wind stripes, waves, ice, or a stripe across the whole image |
+| `oil` | Radar: a clear dark shape with sharp edges, such as a line behind a ship or a spot that starts at a platform |
+| `algae` | Photo or map: green swirls and stripes that follow the currents |
+| `muddy_water` | Photo or map: a brown or milky plume, from a river or a shallow shore after wind |
+| `not_oil` | None of the three: calm water near the shore, wind stripes, waves, ice, clouds, the glitter of the sun, or a stripe across the whole image |
 | `unsure` | You cannot tell, or the find lies at the edge of the image and most of it is missing |
 
 If a slick has several pieces, answer the first one, copy the `incident_id` from the reply, and send it with the
@@ -176,7 +185,8 @@ others: `{"answer": "oil", "incident_id": "SLICK-20261228-17"}`.
 
 Answer again. The latest answer counts, whoever gave it. If you joined a find to the wrong incident, `oil` alone puts it
 back there. Name the right incident instead, or give the find one of its own with
-`SLICK-<day of the image>-<patch_id>`, such as `SLICK-20261228-18` for find 18 in an image of 28 December 2026.
+`SLICK-<day of the image>-<patch_id>`, such as `SLICK-20261228-18` for find 18 in an image of 28 December 2026. Incidents of
+algae begin with `ALGAE` and those of muddy water with `MUD`.
 
 **How to test whether two people see the same thing**
 
@@ -197,7 +207,8 @@ explains everything for them. On Railway it takes two things:
    `api`. Do not choose read-only access.
 2. Add `SATELLITE_KEYS` to the service `api`, as in step 1 of that guide.
 
-To work without Sentinel-1, set `SENTINEL_1` to `off` in the service `worker`.
+To work without Sentinel-1, set `SENTINEL_1` to `off` in the service `worker`. Photos and maps go on, and still help to name
+the type of finds in the images of the other satellite.
 
 **How to take an image out that was sent with a mistake**
 
@@ -217,8 +228,9 @@ that none of them counts.
 
 ## What it costs
 
-- Copernicus is free up to 10,000 processing units a month. The worker stops at 9,000 and goes on the next month.
-  New images need about 6,500.
+- Copernicus is free up to a monthly number of processing units, which its dashboard shows under **Configured**. Its
+  documentation said 10,000 when this was built, and our account showed 30,000 on 29 December 2026. The worker stops at 9,000 and goes on the next month.
+  New radar images need about 6,500 and the daily maps about 260. Photos cost nothing.
 - Railway's Hobby plan costs $5 a month and includes $5 of use. In a test the worker needed 125 MB of memory while
   waiting, up to 300 MB while storing an image and up to 600 MB for a few seconds while looking through one, and the
   API about 140 MB, or up to 500 MB while it takes in a large image of another satellite. Give both a limit of at least 1 GB. With the database that is roughly $4 to

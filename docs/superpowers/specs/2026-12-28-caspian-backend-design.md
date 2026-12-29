@@ -128,6 +128,6 @@ Step 2 needs a Copernicus login saved in the hosting settings. Step 6 needs a co
 
 **Needed from the project owner**
 
-- [x] Which area comes first? Agreed: Kazakh waters plus the Kuryk to Baku route, because our proof spill is there.
+- [x] Which area comes first? Agreed: Kazakh waters plus the Kuryk to Baku route, because our proof spill is there. Oil Rocks was added on 29 December 2026.
 - [x] Who confirms slicks at the start? Agreed: two people from your team, until the government names someone.
 - [ ] Is the frontend team fine with the changed answers and one new review screen?

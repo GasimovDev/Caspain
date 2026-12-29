@@ -29,10 +29,12 @@ from api import sending  # noqa: E402
 from api.auth import (require_admin_key, require_reviewer, require_satellite, reviewing_problem,  # noqa: E402
                       satellites_with_a_key, sending_problem)
 from api.responses import not_available  # noqa: E402
-from src.detection.detector import DETECTOR, was_tested_on  # noqa: E402
+from src.detection.colour_map import DETECTOR as MAP_DETECTOR  # noqa: E402
+from src.detection.check import method  # noqa: E402
+from src.detection.detector import was_tested_on  # noqa: E402
 from src.infrastructure.assets import haversine_km  # noqa: E402
 from src.review import ReviewError, no_such_find, review  # noqa: E402
-from src.storage.db import open_database  # noqa: E402
+from src.storage.db import ANSWERS, open_database  # noqa: E402
 from src.worker import MONTHLY_UNITS, REFRESH_EVERY  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
@@ -95,12 +97,17 @@ def _utc(moment: Optional[datetime]) -> Optional[datetime]:
     return moment.replace(tzinfo=timezone.utc) if moment and moment.tzinfo is None else moment
 
 
+def _detector_tested(row: Dict[str, Any]) -> bool:
+    """Only radar images come from satellites that we do not know."""
+    return row["source"] != "radar" or was_tested_on(row["platform"])
+
+
 def _image_answer(row: Dict[str, Any]) -> Dict[str, Any]:
     """What the API tells about one radar image."""
     return {
         "image_id": row["image_id"],
         "platform": row["platform"],
-        "detector_tested": was_tested_on(row["platform"]),
+        "detector_tested": _detector_tested(row),
         "captured_at": row["captured_at"],
         "published_at": row["published_at"],
         "stored_at": row["stored_at"],
@@ -108,7 +115,7 @@ def _image_answer(row: Dict[str, Any]) -> Dict[str, Any]:
         "reason": row["last_error"],
         "sea_area_km2": row["sea_area_km2"],
         "valid_share": row["valid_share"],
-        "checked_for_oil": row["check_state"] == "done",
+        "checked_for_oil": row["check_state"] == "done" and row["source"] != "map",
         "check": _check_answer(row),
     }
 
@@ -127,8 +134,8 @@ def _check_answer(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def _find_answer(row: Dict[str, Any]) -> Dict[str, Any]:
-    """What the API tells about one possible slick."""
-    return {**row, "detector_tested": was_tested_on(row["platform"])}
+    """What the API tells about one find."""
+    return {**row, "detector_tested": _detector_tested(row)}
 
 
 def _image_with_slicks(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -158,11 +165,19 @@ def _images_summary(worker: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _source_summary(source: str, on: bool) -> Dict[str, Any]:
+    """Whether the worker looks for photos or maps, and how fresh the newest one is."""
+    db = _get_db()
+    last, counts = db.last_stored_image(source), db.count_images(source=source)
+    return {"status": "on" if on else "off", "last_captured_at": last and last["captured_at"],
+            "waiting": counts.get("waiting", 0) + counts.get("fetching", 0), "failed": counts.get("failed", 0)}
+
+
 def _worker_is_alive(last_loop_at: Optional[datetime]) -> bool:
     return last_loop_at is not None and datetime.now(timezone.utc) - last_loop_at < WORKER_SILENT_AFTER
 
 
-API_VERSION = "3.4.0"
+API_VERSION = "3.5.0"
 
 # Initialize core FastAPI server app
 app = FastAPI(
@@ -202,13 +217,16 @@ class ReviewRequest(BaseModel):
         extra="forbid",  # a misspelled name must not be passed over in silence
         json_schema_extra={"examples": [{"answer": "unsure", "note": "What you saw"}]})
 
-    answer: Literal["oil", "not_oil", "unsure"] = Field(
-        description="Your judgement. It counts until somebody gives a new one.")
+    answer: Literal["oil", "algae", "muddy_water", "not_oil", "unsure"] = Field(
+        description="Your judgement. It counts until somebody gives a new one. \"not_oil\" also says that it is neither algae "
+                    "nor muddy water.")
     note: Optional[str] = Field(default=None, description="What you saw, up to 1,000 characters. Only reviewers can read it.")
     incident_id: Optional[str] = Field(
-        default=None, description="Only with \"oil\": the incident that this find is another piece of. Without it the find "
-                                  "goes back to the incident it was in last, or gets a new one. To take it out into one "
-                                  "of its own, write SLICK-<day of the image>-<patch_id>, such as SLICK-20261228-17.")
+        default=None, description="Only with \"oil\", \"algae\" or \"muddy_water\": the incident that this find is another piece of. "
+                                  "Without it the find goes back to the incident it was in last. If it was in none, it joins "
+                                  "what another satellite saw at the same place on the same day, or gets a new one. To take it "
+                                  "out into one of its own, write SLICK-<day of the image>-<patch_id>, such as "
+                                  "SLICK-20261228-17, with ALGAE or MUD instead of SLICK for the other two types.")
 
 
 class RefreshRequest(BaseModel):
@@ -230,12 +248,16 @@ def check_health() -> Dict[str, Any]:
         "region_coverage": "Caspian Sea Basin (EPSG:4326)",
         "storage_backend": "PostgreSQL",
         "active_models": {
-            "slick_detection": DETECTOR,
+            "slick_detection": method(worker["networks"].get("radar")),
+            "photo_detection": worker["networks"].get("photo", "not_available") if worker["photos"] else "not_available",
+            "map_detection": MAP_DETECTOR if worker["maps"] else "not_available",
             "drift_forecast": "not_available",
             "cleanup_priority": "not_available",
         },
         "database_counts": db.stats(),
         "images": _images_summary(worker),
+        "photos": _source_summary("photo", worker["photos"]),
+        "maps": _source_summary("map", worker["maps"]),
         "reviewing": {"status": "not_set_up" if reviewing_problem() else "ready", **db.waiting_for_review()},
         "sending": {"status": "not_set_up" if sending_problem() else "ready"},
         "background_scheduler": {
@@ -319,7 +341,7 @@ def list_satellites() -> Dict[str, Any]:
     known = {row["platform"]: row for row in _get_db().satellites()}
     for name in satellites_with_a_key():
         known.setdefault(name, {"platform": name, "images": 0, "images_checked": 0, "last_image_at": None,
-                                "finds": {"waiting": 0, "oil": 0, "not_oil": 0, "unsure": 0}})
+                                "finds": dict.fromkeys(("waiting", *ANSWERS), 0)})
     rows = [{**known[name], "detector_tested": was_tested_on(name)} for name in sorted(known)]
     return {"status": "success", "count": len(rows), "satellites": rows}
 
@@ -336,7 +358,7 @@ def _no_such_find(patch_id: int) -> HTTPException:
 
 @app.get("/api/v1/candidates", summary="Possible slicks that wait for a person, newest image first")
 def list_candidates(
-    state: Literal["waiting", "oil", "not_oil", "unsure", "all"] = Query(
+    state: Literal["waiting", "oil", "algae", "muddy_water", "not_oil", "unsure", "all"] = Query(
         default="waiting", description="The latest answer, or waiting without one."),
     start: Optional[datetime] = Query(default=None, alias="from", description="Taken at this time or later."),
     end: Optional[datetime] = Query(default=None, alias="to", description="Taken before this time."),

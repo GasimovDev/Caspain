@@ -22,7 +22,9 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from src.detection.check import CheckResult
+from src.area.outlines import overlap
+from src.detection.check import CheckResult, PossibleSlick
+from src.detection.kind import Kind
 from src.images.catalogue import CatalogueImage
 from src.images.files import SavedFile
 from src.images.radar import FetchResult
@@ -52,6 +54,12 @@ LONGEST_POSTPONED = timedelta(hours=48)
 INCIDENT_ACTIVE = timedelta(hours=72)
 # A satellite takes the images of one pass within this time.
 SAME_PASS = timedelta(minutes=10)
+# What two different satellites see at one place within this time is most likely the same thing.
+SAME_DAY = timedelta(hours=24)
+# Daily maps show a bloom again and again. Within this time it stays one find.
+SAME_BLOOM = timedelta(days=7)
+GROWN = 2                       # times the area that was judged, then people are asked again
+ANSWERS = ("oil", "algae", "muddy_water", "not_oil", "unsure")
 
 Period = Tuple[datetime, datetime]  # from, up to but not including
 
@@ -218,16 +226,21 @@ class Database:
             "wind_direction_deg", "rainfall_mm", "air_temp_c", "sea_surface_temp_c", "source",
         ), reading)
 
-    def add_images(self, images: Sequence[CatalogueImage]) -> int:
+    def add_images(self, images: Sequence[CatalogueImage], source: str = "radar") -> int:
         """Lists images that are not listed yet, to be downloaded. Returns how many were new."""
         columns = [field.name for field in fields(CatalogueImage)]
-        query = (f"INSERT INTO images ({', '.join(columns)}) VALUES ({', '.join(['%s'] * len(columns))}) "
+        query = (f"INSERT INTO images (source, {', '.join(columns)}) VALUES (%s, {', '.join(['%s'] * len(columns))}) "
                  "ON CONFLICT (image_id) DO NOTHING")
         with self.transaction() as conn:
             return sum(
-                conn.execute(query, [Jsonb(value) if isinstance(value, dict) else value
-                                     for value in (getattr(image, c) for c in columns)]).rowcount
+                conn.execute(query, [source, *(Jsonb(value) if isinstance(value, dict) else value
+                                               for value in (getattr(image, c) for c in columns))]).rowcount
                 for image in images)
+
+    def photos_between(self, start: datetime, end: datetime) -> List[str]:
+        """The IDs of the listed photos of a period."""
+        return [row["image_id"] for row in self._all("SELECT image_id FROM images WHERE source = 'photo' AND captured_at >= %s "
+                                                     "AND captured_at < %s", (start, end))]
 
     def add_received(self, image: Dict[str, Any], saved: SavedFile, now: datetime) -> bool:
         """Keeps an image that was sent to us, and puts it in the queue for its check. False if it is there already."""
@@ -245,20 +258,21 @@ class Database:
     _SAME_ATTEMPT = "WHERE image_id = %s AND status = 'fetching' AND attempts = %s"
 
     @staticmethod
-    def _ready(now: datetime, period: Optional[Period]) -> Tuple[str, List[Any]]:
-        condition, params = "status = 'waiting' AND (next_try_at IS NULL OR next_try_at <= %s)", [now]
+    def _ready(now: datetime, period: Optional[Period], source: str) -> Tuple[str, List[Any]]:
+        condition, params = "source = %s AND status = 'waiting' AND (next_try_at IS NULL OR next_try_at <= %s)", [source, now]
         if period:
             condition += " AND captured_at >= %s AND captured_at < %s"
             params += period
         return condition, params
 
-    def image_waiting(self, now: datetime, period: Optional[Period] = None) -> bool:
-        condition, params = self._ready(now, period)
+    def image_waiting(self, now: datetime, period: Optional[Period] = None, source: str = "radar") -> bool:
+        condition, params = self._ready(now, period, source)
         return self._one(f"SELECT 1 FROM images WHERE {condition} LIMIT 1", params) is not None
 
-    def claim_image(self, now: datetime, period: Optional[Period] = None) -> Optional[Dict[str, Any]]:
+    def claim_image(self, now: datetime, period: Optional[Period] = None,
+                    source: str = "radar") -> Optional[Dict[str, Any]]:
         """Takes the oldest waiting image for one download attempt. No other worker gets it."""
-        condition, params = self._ready(now, period)
+        condition, params = self._ready(now, period, source)
         return self._one(
             "UPDATE images SET status = 'fetching', attempts = attempts + 1, started_at = %s "
             f"WHERE image_id = (SELECT image_id FROM images WHERE {condition} "
@@ -272,6 +286,20 @@ class Database:
                   "INSERT INTO image_checks (image_id) SELECT image_id FROM stored ON CONFLICT DO NOTHING",
                   (now, saved.key, saved.sha256, saved.bytes, result.valid_share, result.units_spent,
                    image["image_id"], image["attempts"]))
+
+    def image_read(self, image: Dict[str, Any], saved: SavedFile, units: float, found: CheckResult, now: datetime,
+                   captured_at: Optional[datetime] = None) -> None:
+        """Notes a photo or a map. It is looked through while it is read, so its finds come with it.
+        Of a map the exact time is only known then."""
+        image = {**image, "captured_at": captured_at or image["captured_at"]}
+        with self.transaction(lock=LOCK_REVIEW) as conn:
+            conn.execute("UPDATE images SET captured_at = %s, capture_ended_at = greatest(capture_ended_at, %s) "
+                         "WHERE image_id = %s", (image["captured_at"], image["captured_at"], image["image_id"]))
+            self.image_stored(image, saved, FetchResult(units, found.checkable_share), now)
+            check = conn.execute("UPDATE image_checks SET state = 'checking', attempts = attempts + 1, started_at = %s "
+                                 "WHERE image_id = %s AND state = 'waiting' RETURNING attempts", (now, image["image_id"])).fetchone()
+            if check is not None:       # otherwise another worker was faster
+                self.check_done({**image, "check_attempts": check["attempts"]}, found, now)
 
     def image_failed(self, image: Dict[str, Any], reason: str, units: float, now: datetime) -> bool:
         """Plans the next attempt, or gives the image up after the last one. True if it was given up."""
@@ -320,10 +348,10 @@ class Database:
                       "postponed_since = NULL WHERE state = 'failed' AND image_id IN "
                       "(SELECT image_id FROM images WHERE captured_at >= %s AND captured_at < %s)", (start, end))
 
-    def count_images(self, period: Optional[Period] = None) -> Dict[str, int]:
-        condition = "WHERE captured_at >= %s AND captured_at < %s" if period else ""
-        rows = self._all(f"SELECT status, count(*) AS count FROM images {condition} "
-                         "GROUP BY status ORDER BY status", period or ())
+    def count_images(self, period: Optional[Period] = None, source: str = "radar") -> Dict[str, int]:
+        condition = "AND captured_at >= %s AND captured_at < %s" if period else ""
+        rows = self._all(f"SELECT status, count(*) AS count FROM images WHERE source = %s {condition} "
+                         "GROUP BY status ORDER BY status", (source, *(period or ())))
         return {row["status"]: row["count"] for row in rows}
 
     # ------------------------------------------------- the checks for possible slicks
@@ -335,7 +363,7 @@ class Database:
 
         Returns the image, with the number of this attempt as `check_attempts`.
         """
-        condition, params = "c.state = 'waiting' AND (c.next_try_at IS NULL OR c.next_try_at <= %s)", [now]
+        condition, params = "i.source = 'radar' AND c.state = 'waiting' AND (c.next_try_at IS NULL OR c.next_try_at <= %s)", [now]
         if period:
             condition += " AND i.captured_at >= %s AND i.captured_at < %s"
             params += period
@@ -361,10 +389,42 @@ class Database:
             conn.execute("DELETE FROM patches WHERE image_id = %s AND NOT EXISTS "
                          "(SELECT 1 FROM reviews WHERE reviews.patch_id = patches.patch_id)", (name,))
             for patch in found.patches:
-                row = {**asdict(patch), "image_id": name, "outline": Jsonb(patch.outline)}
+                if image.get("source") == "map" and self._judged_this_week(image, patch):
+                    continue
+                row = {**asdict(patch), "image_id": name, "outline": Jsonb(patch.outline), "type_reasons": Jsonb(patch.type_reasons)}
                 png = row.pop("picture")
                 number = self._save("patches", list(row), row)["patch_id"]
                 self._save("patch_pictures", ("patch_id", "png"), {"patch_id": number, "png": png})
+
+    def _judged_this_week(self, image: Dict[str, Any], patch: PossibleSlick) -> bool:
+        """A bloom stays for weeks and is on every map, but people should judge it once a week, unless it has grown
+        a lot. If nobody has answered for the earlier find at this place yet, the new one takes its place."""
+        earlier = self._all(
+            f"SELECT p.patch_id, p.outline, p.area_km2, r.answer FROM {self._JUDGED} WHERE i.source = 'map' AND i.image_id <> %s "
+            "AND p.likely_type IN (%s, 'unknown') AND i.captured_at BETWEEN %s AND %s ORDER BY p.patch_id",
+            (image["image_id"], patch.likely_type, image["captured_at"] - SAME_BLOOM, image["captured_at"] + SAME_BLOOM))
+        there = [find for find in earlier if overlap(find["outline"], patch.outline)]
+        judged = [find["area_km2"] for find in there if find["answer"]]
+        if judged and patch.area_km2 < GROWN * max(judged):
+            logger.info(f"{image['image_id']}: {patch.likely_type} on {patch.area_km2} km2 was already judged this week.")
+            return True
+        self._run("DELETE FROM patches WHERE patch_id = ANY(%s)", ([find["patch_id"] for find in there if not find["answer"]],))
+        return False
+
+    def finds_around(self, moment: datetime, apart: timedelta) -> List[Dict[str, Any]]:
+        """All finds of about this time with their outlines, to name their type again."""
+        return self._all(f"SELECT {self._FIND}, p.outline FROM {self._JUDGED} "
+                         "WHERE i.captured_at BETWEEN %s AND %s ORDER BY p.patch_id", (moment - apart, moment + apart))
+
+    def views_around(self, moment: datetime, apart: timedelta) -> List[Dict[str, Any]]:
+        """The stored photos and maps of about this time, the closest first."""
+        return self._all("SELECT image_id, source, captured_at, file_key, file_sha256, footprint FROM images "
+                         "WHERE source <> 'radar' AND status = 'stored' AND captured_at BETWEEN %s AND %s "
+                         "ORDER BY abs(extract(epoch FROM captured_at - %s)), image_id", (moment - apart, moment + apart, moment))
+
+    def name_type(self, patch_id: int, kind: Kind) -> None:
+        self._run("UPDATE patches SET likely_type = %s, type_confidence = %s, type_reasons = %s WHERE patch_id = %s",
+                  (kind.type, kind.confidence, Jsonb(kind.reasons), patch_id))
 
     def check_failed(self, image: Dict[str, Any], reason: str, now: datetime) -> bool:
         """Plans the next attempt, or gives the check up after the last one. True if it was given up."""
@@ -391,8 +451,9 @@ class Database:
                   (image["image_id"], image["check_attempts"]))
 
     def count_checks(self, period: Optional[Period] = None) -> Dict[str, int]:
-        condition = "WHERE captured_at >= %s AND captured_at < %s" if period else ""
-        rows = self._all(f"SELECT state, count(*) AS count FROM image_checks JOIN images USING (image_id) {condition} "
+        condition = "AND captured_at >= %s AND captured_at < %s" if period else ""
+        rows = self._all("SELECT state, count(*) AS count FROM image_checks JOIN images USING (image_id) "
+                         f"WHERE source = 'radar' {condition} "
                          "GROUP BY state ORDER BY state", period or ())
         return {row["state"]: row["count"] for row in rows}
 
@@ -408,7 +469,7 @@ class Database:
     # Without a picture nobody can judge a patch, so it is not offered.
     _CANDIDATE = "EXISTS (SELECT 1 FROM patch_pictures WHERE patch_id = p.patch_id)"
     _FIND = ("p.patch_id, p.image_id, p.centre_lat, p.centre_lon, p.area_km2, p.length_km, p.contrast_db, p.wind_ms, "
-             f"p.score, i.captured_at, i.platform, {_STATE}")
+             f"p.score, p.likely_type, p.type_confidence, p.type_reasons, p.network_agrees, i.source, i.captured_at, i.platform, {_STATE}")
     _NEWEST = "ORDER BY i.captured_at DESC, p.score DESC, p.patch_id"
 
     def candidates(self, state: str = "waiting", start: Optional[datetime] = None, end: Optional[datetime] = None,
@@ -422,6 +483,12 @@ class Database:
                 params.append(value)
         return self._all(f"SELECT {self._FIND} FROM {self._JUDGED} WHERE {' AND '.join(conditions)} "
                          f"{self._NEWEST} LIMIT %s", [*params, limit])
+
+    def incidents_beside(self, find: Dict[str, Any], answer: str) -> List[Dict[str, Any]]:
+        """Finds of other images from the same day that people gave the same answer, with their incidents."""
+        return self._all(f"SELECT p.outline, r.incident_id FROM {self._JUDGED} WHERE r.answer = %s AND i.platform <> %s "
+                         "AND i.captured_at BETWEEN %s AND %s ORDER BY r.review_id",
+                         (answer, find["platform"], find["captured_at"] - SAME_DAY, find["captured_at"] + SAME_DAY))
 
     def candidates_of_pass(self, captured_at: datetime, platform: str) -> List[Dict[str, Any]]:
         """The patches of all images that this satellite took on the same pass as the one of this time."""
@@ -448,6 +515,10 @@ class Database:
         self._run("INSERT INTO reviews (patch_id, reviewer, answer, note, incident_id, reviewed_at) "
                   "VALUES (%s, %s, %s, %s, %s, %s)", (patch_id, reviewer, answer, note, incident_id, now))
 
+    def move_pieces(self, incident_id: str, to: str) -> None:
+        """Puts the finds of one incident into another. The answers stay as they are."""
+        self._run("UPDATE reviews SET incident_id = %s WHERE incident_id = %s", (to, incident_id))
+
     def reviews_of(self, patch_id: int) -> List[Dict[str, Any]]:
         """All answers about a patch, the latest first."""
         return self._all("SELECT * FROM reviews WHERE patch_id = %s ORDER BY review_id DESC", (patch_id,))
@@ -460,10 +531,14 @@ class Database:
 
     # ------------------------------------------------------------- the worker itself
     def worker_status(self) -> Dict[str, Any]:
-        return self._one("SELECT last_loop_at, last_search_at, last_error, last_error_at, sentinel_1 FROM worker_status")
+        return self._one("SELECT last_loop_at, last_search_at, last_error, last_error_at, sentinel_1, photos, maps, networks "
+                         "FROM worker_status")
 
-    def worker_alive(self, now: datetime, sentinel_1: bool = True) -> None:
-        self._run("UPDATE worker_status SET last_loop_at = %s, sentinel_1 = %s", (now, sentinel_1))
+    def worker_alive(self, now: datetime, sentinel_1: bool = True, photos: bool = False, maps: bool = False,
+                     networks: Optional[Dict[str, str]] = None) -> None:
+        """Notes that the worker runs, what it looks for, and which trained networks it uses."""
+        self._run("UPDATE worker_status SET last_loop_at = %s, sentinel_1 = %s, photos = %s, maps = %s, networks = %s",
+                  (now, sentinel_1, photos, maps, Jsonb(networks or {})))
 
     def search_done(self, now: datetime) -> None:
         self._run("UPDATE worker_status SET last_search_at = %s", (now,))
@@ -476,7 +551,9 @@ class Database:
     def _with_age(incident: Dict[str, Any]) -> Dict[str, Any]:
         """Answers "active" or "past" for an incident that is confirmed."""
         if incident["status"] == "confirmed":
-            young = datetime.now(timezone.utc) - incident["detected_at"] <= INCIDENT_ACTIVE
+            # A bloom is not asked about again for a week, so the answer counts that long.
+            lasts = INCIDENT_ACTIVE if incident["pollution_type"] in (None, "oil_hydrocarbon") else SAME_BLOOM
+            young = datetime.now(timezone.utc) - incident["detected_at"] <= lasts
             incident["status"] = "active" if young else "past"
         return incident
 
@@ -527,7 +604,7 @@ class Database:
 
         `result` is one of a finished check, or "failed" for checks that were given up.
         """
-        conditions, params = ["TRUE"], []
+        conditions, params = ["source = 'radar'"], []
         for condition, value in (("status = %s", status), ("captured_at >= %s", start), ("captured_at < %s", end),
                                  ("CASE c.state WHEN 'failed' THEN 'failed' ELSE r.result END = %s", result)):
             if value is not None:
@@ -536,8 +613,9 @@ class Database:
         return self._all(f"{self._IMAGES} WHERE {' AND '.join(conditions)} "
                          "ORDER BY captured_at DESC, image_id LIMIT %s", [*params, limit])
 
-    def last_stored_image(self) -> Optional[Dict[str, Any]]:
-        return self._one("SELECT * FROM images WHERE status = 'stored' ORDER BY captured_at DESC LIMIT 1")
+    def last_stored_image(self, source: str = "radar") -> Optional[Dict[str, Any]]:
+        return self._one("SELECT * FROM images WHERE status = 'stored' AND source = %s "
+                         "ORDER BY captured_at DESC LIMIT 1", (source,))
 
     def units_this_month(self, now: datetime) -> float:
         """Copernicus processing units spent on images whose last download began this month (UTC)."""
@@ -546,7 +624,7 @@ class Database:
 
     def satellites(self) -> List[Dict[str, Any]]:
         """For each satellite its stored images, and what people said about the finds in them."""
-        answers = ("waiting", "oil", "not_oil", "unsure")
+        answers = ("waiting", *ANSWERS)
         counts = ", ".join(f"count(*) FILTER (WHERE coalesce(r.answer, 'waiting') = '{answer}') AS {answer}"
                            for answer in answers)
         finds = {row.pop("platform"): row for row in self._all(
@@ -554,7 +632,7 @@ class Database:
         rows = self._all(
             "SELECT i.platform, count(*) AS images, count(*) FILTER (WHERE c.state = 'done') AS images_checked, "
             "max(i.captured_at) AS last_image_at FROM images i LEFT JOIN image_checks c USING (image_id) "
-            "WHERE i.status = 'stored' GROUP BY i.platform ORDER BY i.platform")
+            "WHERE i.status = 'stored' AND i.source = 'radar' GROUP BY i.platform ORDER BY i.platform")
         return [{**row, "finds": finds.get(row["platform"], dict.fromkeys(answers, 0))} for row in rows]
 
     def _agreement(self) -> Dict[str, Any]:
@@ -572,16 +650,19 @@ class Database:
             "(SELECT count(*) FROM risk_scores) AS risk_scores, "
             "(SELECT count(*) FROM infrastructure) AS infrastructure_assets, "
             "(SELECT count(*) FROM weather_history) AS weather_records, "
-            "(SELECT count(*) FROM images WHERE status = 'stored') AS radar_images, "
-            "(SELECT count(*) FROM image_checks WHERE state = 'done') AS images_checked, "
-            "(SELECT count(*) FROM image_checks WHERE state IN ('waiting', 'checking')) AS checks_waiting, "
-            "(SELECT count(*) FROM image_checks WHERE state = 'failed') AS checks_failed, "
-            "(SELECT count(*) FROM patches JOIN image_checks USING (image_id) WHERE state = 'done') "
+            "(SELECT count(*) FROM images WHERE status = 'stored' AND source = 'radar') AS radar_images, "
+            "(SELECT count(*) FROM images WHERE status = 'stored' AND source = 'photo') AS colour_photos, "
+            "(SELECT count(*) FROM images WHERE status = 'stored' AND source = 'map') AS daily_maps, "
+            "(SELECT count(*) FROM image_checks JOIN images USING (image_id) WHERE source = 'radar' AND state = 'done') AS images_checked, "
+            "(SELECT count(*) FROM image_checks JOIN images USING (image_id) WHERE source = 'radar' AND state IN ('waiting', 'checking')) AS checks_waiting, "
+            "(SELECT count(*) FROM image_checks JOIN images USING (image_id) WHERE source = 'radar' AND state = 'failed') AS checks_failed, "
+            "(SELECT count(*) FROM patches JOIN image_checks USING (image_id) JOIN images USING (image_id) "
+            "WHERE source = 'radar' AND state = 'done') "
             "AS possible_slicks, "
             "(SELECT coalesce(max(priority_score), 0) FROM incidents WHERE status = 'confirmed') AS max_priority_score")
         by_type = self._all("SELECT pollution_type, count(*) AS count FROM incidents WHERE status = 'confirmed' "
                             "GROUP BY pollution_type")
-        states = {"waiting": 0, "oil": 0, "not_oil": 0, "unsure": 0}
+        states = dict.fromkeys(("waiting", *ANSWERS), 0)
         for row in self._all("SELECT coalesce(r.answer, 'waiting') AS state, count(*) AS count "
                              f"FROM {self._JUDGED} WHERE {self._CANDIDATE} GROUP BY 1"):
             states[row["state"]] = row["count"]

@@ -49,7 +49,8 @@ def test_finds_that_wait(finds):
     assert datetime.fromisoformat(first.pop("captured_at")) == PASS
     assert first == {"patch_id": a, "image_id": "NORTH", "platform": "sentinel-1a", "detector_tested": True, "centre_lat": 42.0,
                      "centre_lon": 51.0, "area_km2": 28.0, "length_km": 26.0, "contrast_db": 3.5, "wind_ms": 4.5,
-                     "score": 90, "state": "waiting", "incident_id": None}
+                     "score": 90, "state": "waiting", "incident_id": None, "source": "radar", "likely_type": "unknown",
+                     "type_confidence": None, "type_reasons": [], "network_agrees": None}
 
 def test_no_finds_yet(client):
     assert listed(client) == []

@@ -272,7 +272,7 @@ def test_satellites(door, db, sea, monkeypatch):
     store_image(db, "A", NOW - timedelta(hours=3), NOW)
     db.check_done(db.claim_check(NOW), outcome(slick()), NOW)
     post(door, sea)
-    nothing = {"waiting": 0, "oil": 0, "not_oil": 0, "unsure": 0}
+    nothing = {"waiting": 0, "oil": 0, "algae": 0, "muddy_water": 0, "not_oil": 0, "unsure": 0}
     body = door.get("/api/v1/satellites").json()
     last = [satellite.pop("last_image_at") for satellite in body["satellites"]]
     assert body == {"status": "success", "count": 3, "satellites": [

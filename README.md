@@ -1,12 +1,13 @@
 # Khudaferin: Caspian Sea pollution backend
 
-Backend for finding oil slicks in the Caspian Sea on satellite radar, letting a person confirm
+Backend for finding oil, algae and muddy water in the Caspian Sea on satellite images, letting a person confirm
 them, forecasting where they drift and ranking what to clean up first.
 
-**Current state (3.4.0): a person decides, and any radar satellite can be connected.** A worker looks for new Sentinel-1 radar images of the watched part of
-the sea every 30 minutes, stores them, and outlines dark patches that could be oil. A person looks at the picture of
-each one and answers oil, not oil or unsure. Only "oil" makes an incident. The owner of another radar satellite can
-send images to the API, and they go the same way. Drift forecasts and the cleanup ranking come
+**Current state (3.5.0): it finds pollution and names its likely type.** A worker looks every 30 minutes for new radar images
+(Sentinel-1) and colour photos (Sentinel-2) of the watched part of the sea, and each afternoon for the map of chlorophyll, mud and
+temperature of the day (Sentinel-3). It outlines places that could be polluted, and says for each whether oil, algae or muddy water
+is most likely, how sure that is, and why. A person looks at the picture of each one and decides. Only that makes an incident.
+The owner of another radar satellite can send images to the API, and they go the same way. Drift forecasts and the cleanup ranking come
 next, and paused panels answer `not_available`. The hackathon demo version is kept as the first commit, [`7ce7362`](https://github.com/GasimovDev/Caspain/tree/7ce73623a7729f465c8324a03fce98d3d988d28d).
 This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://github.com/Riad374-code/kazakh_backend).
 
@@ -16,6 +17,8 @@ This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://git
 - How step 3 was built, and how well the detector works: [`docs/superpowers/plans/2026-12-28-step-3-first-detector.md`](docs/superpowers/plans/2026-12-28-step-3-first-detector.md)
 - How step 4 was built: [`docs/superpowers/plans/2026-12-28-step-4-human-check.md`](docs/superpowers/plans/2026-12-28-step-4-human-check.md)
 - How another satellite was connected: [`docs/superpowers/plans/2026-12-29-connect-a-satellite.md`](docs/superpowers/plans/2026-12-29-connect-a-satellite.md)
+- How the AI was built, and how good it is: [`docs/superpowers/plans/2026-12-29-pollution-ai.md`](docs/superpowers/plans/2026-12-29-pollution-ai.md)
+- How to train it again: [`training/README.md`](training/README.md)
 - How to connect a satellite: [`docs/connect-a-satellite.md`](docs/connect-a-satellite.md)
 - How to put it online: [`docs/deploy-railway.md`](docs/deploy-railway.md)
 - API contract for the frontend team: [`frontend_integ.md`](frontend_integ.md)
@@ -27,6 +30,7 @@ This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://git
 │   ├── src/              → the worker, images, watched area, detector, review rules, storage, weather, risk, drift and priority engines
 │   ├── tests/            → automatic tests
 │   └── tools/            → scripts that are run by hand, such as the one that built the sea mask
+├── training/             → how the two networks and the maps of what is normal were made. Not part of the server
 ├── pipeline/             → command line tool that downloads and prepares satellite data
 ├── docs/                 → design, build plans, hosting guide and the guide for a satellite's owner
 ├── Dockerfile            → image for the API and the worker
@@ -58,15 +62,48 @@ step 3 has all the numbers. To look at a result yourself, with the settings of t
 python tools/draw_check.py <image id> <folder>    # in KazakhAI_ML_Gemini/, draws the outlines on the radar image
 ```
 
-## How a possible slick becomes an incident
+## How the type of pollution is named
+
+Radar sees a smooth place, but not what makes it smooth. So the backend also looks at the colour of the water:
+
+| Source | What it shows | How often | Method |
+| :--- | :--- | :--- | :--- |
+| Sentinel-1, radar | Dark, smooth places, also through clouds and at night | About three images a day | See above |
+| Sentinel-2, colour photos | Algae, muddy water, clean water, ships and ice, 20 m sharp | Each place every 2 to 5 days, without clouds | A trained network, [`photo.py`](KazakhAI_ML_Gemini/src/detection/photo.py) |
+| Sentinel-3, daily maps | Chlorophyll, mud and water temperature, 500 m sharp | Once a day, without clouds | Compared with what was normal there in that month in 2025 and 2026, [`colour_map.py`](KazakhAI_ML_Gemini/src/detection/colour_map.py) |
+
+- A photo makes a find where the network sees algae in water that is normally clear. In the shallow, muddy north, plants on
+  the bottom look like a bloom, so there only the daily maps report algae. The network does not report oil: in the exam on
+  whole photos of the Caspian it took natural films in the glare of the sun for oil.
+- A second network looks at each dark place that the rules find on radar, and says whether it takes it for oil too. That is a
+  note for the reviewer. It agreed with all 6 likely finds on the counted images, but also with 24 of the other 63, and only
+  with one of the four pieces of the spill of August 2025. So it changes neither the finds nor the confidence.
+- A map makes a find where chlorophyll or mud is at least three times the normal value, on at least 20 km² for algae and
+  50 km² for mud. The north and the river mouths are always muddy, so mud there is no find.
+- For each find, [`kind.py`](KazakhAI_ML_Gemini/src/detection/kind.py) compares radar, photo and map of the same place within 24 hours. If photo
+  and map show the same type, the confidence is `high`. If they do not agree, the type is `unknown`. Radar
+  alone gives oil with `low` confidence, also in muddy water, because mud does not make the sea smooth.
+- A bloom is on the map every day. People are asked about it once a week, or when it has grown to twice the size.
+- The type is named again whenever a new image, photo or map arrives, until a person has answered.
+
+The networks run on an ordinary processor. Each file is only used if its checksum is the one that was tested. If the
+network for photos cannot be used, photos are switched off. Without the one for radar, only the note is missing.
+`/api/v1/health` shows which ones are in use. What each one may do, and why, is in [`training/README.md`](training/README.md).
+
+Satellites cannot tell industrial waste water from other coloured water, and cannot see thin oil in every light. The type
+is a likely one until a person or a water sample confirms it.
+
+## How a find becomes an incident
 
 - The worker draws a picture of every find and stores both together. Nobody can judge a find without a picture.
 - A reviewer answers with a key of their own. The latest answer counts, and every answer is kept with its name and time.
-- "Oil" makes an incident, or adds a piece to one from the same pass of the satellite. The incident is built from its
-  pieces after every answer, so a correction changes it, and without any piece it is `withdrawn`.
+- "Oil", "algae" and "muddy water" make an incident of that type, or add a piece to one that a satellite saw on the same pass, or
+  another satellite at the same place within 24 hours. The incident is built from its pieces after every answer, so a
+  correction changes it, and without any piece it is `withdrawn`. Its size is that of the pass that saw most of it. What
+  the same satellite sees again on a later pass is a new incident.
 - Values that nobody measured, such as toxicity or priority, are `null`.
 
-"Confirmed" means that a person judged the radar image, not that the water was sampled. The rules are in
+"Confirmed" means that a person judged the image, not that the water was sampled. The rules are in
 [`src/review.py`](KazakhAI_ML_Gemini/src/review.py), and [step 8 of the hosting guide](docs/deploy-railway.md#8-let-people-judge-the-finds) explains how
 to set up reviewers.
 
@@ -138,7 +175,9 @@ it, new images are listed as `waiting`.
 | `CORS_ORIGINS` | API | `*` | Comma-separated frontend addresses. |
 | `PORT` | API | `8000` | HTTP port. Railway sets it. |
 | `CDSE_CLIENT_ID`, `CDSE_CLIENT_SECRET` | worker | not set | Copernicus login (an OAuth client). |
-| `SENTINEL_1` | worker | `on` | `off` stops the search and the downloads of Sentinel-1 images. Then no Copernicus login is needed, and only images of other satellites are looked through. |
+| `SENTINEL_1` | worker | `on` | `off` stops the search and the downloads of Sentinel-1 images, and only radar images of other satellites are looked through. |
+| `PHOTOS` | worker | `on` | `off` stops the colour photos. They are free and need no login. |
+| `MAPS` | worker | `on` | `off` stops the daily maps. They need the Copernicus login, and without it they are off. |
 | `BUCKET`, `ENDPOINT`, `REGION`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY` | both | not set | Storage bucket for the images, S3-compatible. The API needs it only to take in images of other satellites. |
 | `IMAGE_DIR` | both | not set | Folder for the images, for use on your own computer. Give both programs the same one. Without it and without `BUCKET`, no image is downloaded or taken in. |
 
@@ -164,8 +203,10 @@ Follow [`docs/deploy-railway.md`](docs/deploy-railway.md).
 
 ## Data credits
 
-- Radar images: contains modified Copernicus Sentinel data, processed by Sentinel Hub in the Copernicus Data Space
-  Ecosystem.
+- Radar images, colour photos and daily maps: contain modified Copernicus Sentinel data. Radar images and maps are processed by
+  Sentinel Hub in the Copernicus Data Space Ecosystem. The photos come from
+  [Google's public archive of Sentinel-2](https://cloud.google.com/storage/docs/public-datasets/sentinel-2).
+- Images that the networks learned from: see [`training/README.md`](training/README.md).
 - Sea mask: made from [ESA WorldCover 2021](https://worldcover2021.esa.int/) (CC BY 4.0). © ESA WorldCover project
   2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium.
 - Wind and ice at the hour of an image: [NOAA's Global Forecast System](https://registry.opendata.aws/noaa-gfs-bdp-pds),
