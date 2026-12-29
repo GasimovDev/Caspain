@@ -92,7 +92,7 @@ def test_units_and_band_reach_the_conversion(door, db, tmp_path):
 
 # ------------------------------------------------------------------ what is refused
 @pytest.mark.parametrize("call,words", [
-    ({"captured_at": None}, "captured_at is missing"), ({"captured_at": "yesterday"}, "such as 2027-03-01T02:43:00Z"),
+    ({"captured_at": None}, "captured_at is missing"), ({"captured_at": "yesterday"}, "such as 2026-12-28T02:43:53Z"),
     ({"captured_at": "2026-12-28T06:43:53 04:00"}, "%2B"), ({"captured_at": "2026-12-28T02:43:53"}, "time zone"),
     ({"captured_at": "2026-12-28"}, "time zone"), ({"captured_at": "2021-03-31T23:59:59Z"}, "before 1 April 2021"),
     ({"captured_at": "0001-01-01T00:00:00+14:00"}, "before 1 April 2021"),

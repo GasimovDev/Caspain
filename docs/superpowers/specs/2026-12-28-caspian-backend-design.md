@@ -82,6 +82,8 @@ Every current address keeps working, but some answers change. This updates the a
 - `GET /images`: every radar image checked and its result, including “not reliable” and “failed”.
 - `GET /candidates`, `GET /candidates/{id}` and `GET /candidates/{id}/image`: patches waiting for a person, with the radar picture.
 - `POST /candidates/{id}/review`: oil, not oil or unsure, with a note. Needs a reviewer key, and so does `GET /candidates/{id}/reviews`, which lists all answers.
+- `POST /images`: the owner of another radar satellite sends an image. Needs a satellite key. Added on 29 December 2026.
+- `GET /satellites`: the images of each satellite, and what people said about the finds in them.
 
 Reviewing needs one simple screen from the frontend team. Until it exists, reviewers can use the API’s built-in docs page.
 
@@ -105,6 +107,7 @@ Each step is one pull request that leaves the backend running, so we can stop af
 2. **Real images.** Watch, fetch and store radar on its own. Test whether the Copernicus current model covers the Caspian.
 3. **First detector.** A simple dark-patch detector that needs no training, tested on the August 2025 slick.
 4. **Human check.** The candidate and review addresses. Confirmed slicks become incidents.
+   After this step came the [connection for other satellites](../plans/2026-12-29-connect-a-satellite.md), so that whoever receives the project can use their own radar satellite.
 5. **Drift and ranking.** Real wind, a real coastline and the new score.
 6. **Trained detector.** Train on the public oil images. It replaces the simple one only if it scores better on the same test images.
 7. **Proof run.** 14 days live, then a short evidence report for the government.

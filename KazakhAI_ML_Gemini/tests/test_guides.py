@@ -72,6 +72,40 @@ def test_frontend_guide_describes_the_satellites(client, db):
     fields = [*body, *body["satellites"][0], *body["satellites"][0]["finds"], *health, *health["images"]]
     assert [field for field in fields if f'"{field}"' not in text] == [] and "`POST /images`" in text
 
+def owners_guide():
+    return (REPO / "docs" / "connect-a-satellite.md").read_text(encoding="utf-8")
+
+def test_the_call_in_the_guide_for_owners_works(client, tmp_path, monkeypatch):
+    from test_received import send
+    key = "kazsar-key-0123456789-abc"
+    monkeypatch.setenv("SATELLITE_KEYS", f"kazsar-1:{key}")
+    monkeypatch.setenv("IMAGE_DIR", str(tmp_path / "images"))
+    (address,) = re.findall(r'"https://<address>(/api/v1/images\?[^"]+)"', owners_guide())
+    told = dict(part.split("=") for part in address.split("?")[1].split("&"))
+    send(tmp_path / "image.tif", values=told["values"], factor=float(told["factor"]))
+    answer = client.post(address, content=(tmp_path / "image.tif").read_bytes(), headers={"X-API-Key": key})
+    assert answer.status_code == 201, answer.text
+
+def test_example_keys_of_the_guide_for_owners_do_not_open_sending(monkeypatch):
+    from api.auth import sending_problem
+    (example,) = [line.strip() for line in owners_guide().splitlines() if line.strip().startswith("kazsar-1:")]
+    monkeypatch.setenv("SATELLITE_KEYS", example)
+    assert sending_problem() is not None
+
+def test_guide_for_owners_has_every_parameter_and_every_answer(client):
+    call, text = client.get("/openapi.json").json()["paths"]["/api/v1/images"]["post"], owners_guide()
+    names = [f"| `{one['name']}` | {'yes' if one['required'] else 'no'} |" for one in call["parameters"]]
+    codes = [f"`{code}`" for code in call["responses"] if code != "400"]
+    assert [part for part in names + codes if part not in text] == []
+
+def test_guide_for_owners_explains_every_refusal():
+    """Each sentence that starts with a capital letter in the code is quoted in the guide, at least by its first words."""
+    root, quoted = REPO / "KazakhAI_ML_Gemini", " ".join(re.findall(r'^\| ("[^|]+") \|', owners_guide(), re.M))
+    code = (root / "src/images/received.py").read_text(encoding="utf-8")
+    starts = re.findall(r'(?:ReceivedError|return)\(\s*f?"([^"{]{12,})', code)
+    assert len(starts) >= 12
+    assert [start for start in starts if " ".join(start.split()[:4]) not in quoted] == []
+
 def test_example_keys_of_the_hosting_guide_do_not_open_reviewing(monkeypatch):
     from api.auth import reviewing_problem
     guide = (REPO / "docs" / "deploy-railway.md").read_text(encoding="utf-8")

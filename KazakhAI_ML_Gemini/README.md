@@ -6,12 +6,14 @@ the [main README](../README.md). The full API contract is in [`frontend_integ.md
 | Part | What it does | State |
 | :--- | :--- | :--- |
 | `api/app.py` | All addresses | In use |
-| `api/auth.py` | Checks the admin key and the reviewers' keys | In use |
+| `api/auth.py` | Checks the admin key and the keys of reviewers and satellites | In use |
+| `api/sending.py` | Takes in an image from the owner of another satellite | In use |
 | `api/responses.py` | The `not_available` answer | In use |
 | `src/worker.py` | The worker: searches, downloads, looks for possible slicks, collects weather, recomputes risk | In use |
 | `src/area/` | The watched area and the sea mask on a 40 m grid | In use |
 | `src/images/catalogue.py` | Finds new Sentinel-1 images of the area | In use |
 | `src/images/radar.py` | Downloads an image as calibrated VV and VH in decibels | In use |
+| `src/images/received.py` | Puts an image of any radar satellite on our grid, or says why not | In use |
 | `src/images/files.py` | Keeps image files in a bucket or a folder | In use |
 | `src/detection/check.py` | Looks for possible slicks in one stored image | In use |
 | `src/detection/detector.py` | The rules that outline dark patches | In use, version `dark-patch-3` |

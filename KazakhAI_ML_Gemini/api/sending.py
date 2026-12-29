@@ -36,7 +36,7 @@ CLOCKS_DIFFER = timedelta(minutes=5)
 POLARISATIONS = ("VV", "HH")
 
 _PARAMETERS = [
-    ("captured_at", True, {"type": "string", "format": "date-time"}, "2027-03-01T02:43:00Z",
+    ("captured_at", True, {"type": "string", "format": "date-time"}, "2026-12-28T02:43:53Z",
      "When the satellite took the image, with the time zone. We use the wind of that hour."),
     ("polarisation", True, {"type": "string", "enum": list(POLARISATIONS)}, "VV",
      "How the radar sent and received its waves. VV shows oil best. A camera image has none and cannot be used."),
@@ -82,10 +82,10 @@ def _captured_at(text: str) -> datetime:
     try:
         moment = datetime.fromisoformat(text)
     except ValueError:
-        raise _wrong("captured_at must be a time with its zone, such as 2027-03-01T02:43:00Z. In a web address, + is "
+        raise _wrong("captured_at must be a time with its zone, such as 2026-12-28T02:43:53Z. In a web address, + is "
                      "written as %2B.") from None
     if moment.tzinfo is None:
-        raise _wrong("captured_at needs a time zone. For UTC, write Z at its end, as in 2027-03-01T02:43:00Z.")
+        raise _wrong("captured_at needs a time zone. For UTC, write Z at its end, as in 2026-12-28T02:43:53Z.")
     if moment < FIRST_DAY:
         raise _wrong(f"Images from before {FIRST_DAY:%-d %B %Y} cannot be checked, because we have no wind for them.")
     if moment > datetime.now(timezone.utc) + CLOCKS_DIFFER:
