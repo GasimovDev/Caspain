@@ -13,9 +13,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Dict, Any, Literal, Optional
 from contextlib import asynccontextmanager
-from fastapi import Depends, FastAPI, HTTPException, Path as InPath, Query, Response
+from fastapi import Depends, FastAPI, HTTPException, Path as InPath, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 # Add parent directories to Python path for internal model imports
 current_dir = Path(__file__).resolve().parent
@@ -24,9 +25,11 @@ for p in (str(project_root), str(project_root / "src")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from api.auth import require_admin_key, require_reviewer, reviewing_problem  # noqa: E402
+from api import sending  # noqa: E402
+from api.auth import (require_admin_key, require_reviewer, require_satellite, reviewing_problem,  # noqa: E402
+                      satellites_with_a_key, sending_problem)
 from api.responses import not_available  # noqa: E402
-from src.detection.detector import DETECTOR  # noqa: E402
+from src.detection.detector import DETECTOR, was_tested_on  # noqa: E402
 from src.infrastructure.assets import haversine_km  # noqa: E402
 from src.review import ReviewError, no_such_find, review  # noqa: E402
 from src.storage.db import open_database  # noqa: E402
@@ -74,6 +77,8 @@ async def lifespan(app: FastAPI):
     db = _get_db()
     if problem := reviewing_problem():
         logger.warning(f"Nobody can judge possible slicks on this server. {problem}")
+    if os.environ.get("SATELLITE_KEYS", "").strip() and (problem := sending_problem()):
+        logger.warning(f"No other satellite can send images to this server. {problem}")
     logger.info("Logic API ready.")
     yield
     db.close()
@@ -95,6 +100,7 @@ def _image_answer(row: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "image_id": row["image_id"],
         "platform": row["platform"],
+        "detector_tested": was_tested_on(row["platform"]),
         "captured_at": row["captured_at"],
         "published_at": row["published_at"],
         "stored_at": row["stored_at"],
@@ -120,6 +126,11 @@ def _check_answer(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+def _find_answer(row: Dict[str, Any]) -> Dict[str, Any]:
+    """What the API tells about one possible slick."""
+    return {**row, "detector_tested": was_tested_on(row["platform"])}
+
+
 def _image_with_slicks(row: Dict[str, Any]) -> Dict[str, Any]:
     """One image and the patches that could be oil. They are None if it was not checked."""
     checked = row["check_state"] == "done"
@@ -136,6 +147,7 @@ def _images_summary(worker: Dict[str, Any]) -> Dict[str, Any]:
     last = db.last_stored_image()
     counts = db.count_images()
     return {
+        "sentinel_1": "on" if worker["sentinel_1"] else "off",
         "last_stored": last and {key: last[key] for key in ("image_id", "captured_at", "stored_at")},
         "waiting": counts.get("waiting", 0) + counts.get("fetching", 0),
         "failed": counts.get("failed", 0),
@@ -150,7 +162,7 @@ def _worker_is_alive(last_loop_at: Optional[datetime]) -> bool:
     return last_loop_at is not None and datetime.now(timezone.utc) - last_loop_at < WORKER_SILENT_AFTER
 
 
-API_VERSION = "3.3.0"
+API_VERSION = "3.4.0"
 
 # Initialize core FastAPI server app
 app = FastAPI(
@@ -225,6 +237,7 @@ def check_health() -> Dict[str, Any]:
         "database_counts": db.stats(),
         "images": _images_summary(worker),
         "reviewing": {"status": "not_set_up" if reviewing_problem() else "ready", **db.waiting_for_review()},
+        "sending": {"status": "not_set_up" if sending_problem() else "ready"},
         "background_scheduler": {
             "status": "active" if _worker_is_alive(worker["last_loop_at"]) else "stopped",
             "interval_seconds": int(REFRESH_EVERY.total_seconds()),
@@ -284,6 +297,33 @@ def get_image(image_id: str) -> Dict[str, Any]:
     return _image_with_slicks(row)
 
 
+@app.post("/api/v1/images", summary="Send one radar image of another satellite (satellite key)", status_code=201,
+          openapi_extra=sending.DESCRIPTION, responses=sending.RESPONSES)
+async def send_image(request: Request, response: Response, satellite: str = Depends(require_satellite)) -> Dict[str, Any]:
+    """The body is the file itself, a GeoTIFF of up to 1 GB. The answer comes when the image is on our map grid.
+
+    `sea_brightness_db` is the middle brightness of the sea that we read from the file. Compare it with what your own
+    software shows: if `values` is wrong, the finds are wrong too. Sending the same image twice is fine. Its finds
+    appear in `/api/v1/candidates` a few minutes later.
+    """
+    db = _get_db()
+    image_id, is_new = await sending.receive(request, satellite, db)
+    response.status_code = 201 if is_new else 200
+    row = await run_in_threadpool(db.image, image_id)
+    return {"status": "success", "image": _image_answer(row), "sea_brightness_db": row["sea_db"]}
+
+
+@app.get("/api/v1/satellites", summary="The satellites, their images, and what people said about the finds in them")
+def list_satellites() -> Dict[str, Any]:
+    """`detector_tested` is false for a satellite on which nobody has measured how often the detector is right."""
+    known = {row["platform"]: row for row in _get_db().satellites()}
+    for name in satellites_with_a_key():
+        known.setdefault(name, {"platform": name, "images": 0, "images_checked": 0, "last_image_at": None,
+                                "finds": {"waiting": 0, "oil": 0, "not_oil": 0, "unsure": 0}})
+    rows = [{**known[name], "detector_tested": was_tested_on(name)} for name in sorted(known)]
+    return {"status": "success", "count": len(rows), "satellites": rows}
+
+
 # ===========================================================================
 # Finds: possible slicks that people judge
 # ===========================================================================
@@ -303,7 +343,7 @@ def list_candidates(
     limit: int = Query(default=100, ge=1, le=1000),
 ) -> Dict[str, Any]:
     rows = _get_db().candidates(state, _utc(start), _utc(end), limit)
-    return {"status": "success", "data_type": "candidates", "count": len(rows), "candidates": rows}
+    return {"status": "success", "data_type": "candidates", "count": len(rows), "candidates": [_find_answer(row) for row in rows]}
 
 
 @app.get("/api/v1/candidates/{patch_id}", summary="One possible slick, and others beside it from the same pass")
@@ -313,11 +353,11 @@ def get_candidate(patch_id: PatchId) -> Dict[str, Any]:
     if find is None:
         raise _no_such_find(patch_id)
     nearby = []
-    for other in db.candidates_of_pass(find["captured_at"]):
+    for other in db.candidates_of_pass(find["captured_at"], find["platform"]):
         distance = haversine_km(find["centre_lat"], find["centre_lon"], other["centre_lat"], other["centre_lon"])
         if other["patch_id"] != patch_id and distance <= NEARBY_KM:
-            nearby.append({**other, "distance_km": round(distance, 1)})
-    return {"status": "success", "candidate": find, "nearby": sorted(nearby, key=lambda other: other["distance_km"])}
+            nearby.append({**_find_answer(other), "distance_km": round(distance, 1)})
+    return {"status": "success", "candidate": _find_answer(find), "nearby": sorted(nearby, key=lambda other: other["distance_km"])}
 
 
 @app.get("/api/v1/candidates/{patch_id}/image", summary="The radar image around a possible slick, without and with its outline",
@@ -338,7 +378,7 @@ def answer_candidate(patch_id: PatchId, body: ReviewRequest, reviewer: str = Dep
     except ReviewError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from None
     logger.info(f"{reviewer} answered {body.answer} for find {patch_id}.")
-    return {"status": "success", **result}
+    return {"status": "success", **result, "candidate": _find_answer(result["candidate"])}
 
 
 @app.get("/api/v1/candidates/{patch_id}/reviews", summary="Every answer about a possible slick, latest first (reviewers)",
@@ -405,7 +445,7 @@ def get_incident_detail(incident_id: str) -> Dict[str, Any]:
     return {
         "status": "success",
         "incident": incident,
-        "pieces": [{key: value for key, value in piece.items() if key not in ("review_id", "reviewer", "reviewed_at")}
+        "pieces": [{key: value for key, value in _find_answer(piece).items() if key not in ("review_id", "reviewer", "reviewed_at")}
                    for piece in db.patches_of_incident(incident_id)],
         "forecasts": db.forecasts_for(incident_id),
         "risk_scores": db.risk_scores(incident_id),

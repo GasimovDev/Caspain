@@ -35,7 +35,7 @@ class Stored:
             for band in range(1, bands + 1):
                 out.write(level if band == 1 else np.zeros_like(level), band)
         saved = files.save(path, "radar/2025/08/image.tif")
-        return {"image_id": "A", "captured_at": CAPTURED, "file_key": saved.key, "file_sha256": saved.sha256,
+        return {"image_id": "A", "platform": "sentinel-1a", "noise_db": None, "captured_at": CAPTURED, "file_key": saved.key, "file_sha256": saved.sha256,
                 "valid_share": valid_share}
 
     def conditions(self, when):
@@ -107,6 +107,15 @@ def test_everything_in_a_result_fits_in_the_database(stored, db):
     db.check_done(image, check_image(image), now)
     assert db.count_checks() == {"done": 1} and len(db.patches_of("A")) == 1
 
+@pytest.mark.parametrize("platform,noise_db,left_out", [
+    ("sentinel-1a", None, 1), ("sentinel-1z", None, 1), ("kazsar-1", None, 0), ("kazsar-1", -28.0, 1), ("kazsar-1", -34.0, 0)])
+def test_the_limit_of_dark_sea_belongs_to_the_satellite(stored, platform, noise_db, left_out):
+    """-26 dB was measured on Sentinel-1. Another radar can see waves in darker sea, or only its noise in brighter one."""
+    stored.db -= 12          # -30 dB
+    found = check_image({**stored.save(), "platform": platform, "noise_db": noise_db})
+    assert found.left_out["calm_water"] == left_out
+    assert found.result == ("not_reliable" if left_out else "nothing_found")
+
 def test_missing_data_counts_as_sea_that_nobody_can_judge(stored):
     found = check_image(stored.save(valid_share=0.04))
     assert (found.result, found.checkable_share, found.left_out["no_data"]) == ("not_reliable", 0.04, 0.96)
@@ -167,7 +176,7 @@ def test_largest_image_fits_in_the_server(stored):
         squares = np.ones((40, 40), np.float32)
         check.conditions_at = lambda when: Conditions(squares * 6, squares * 0, Affine(0.25, 0, 46, 0, -0.25, 48), "test")
         began = time.monotonic()
-        found = check.check_image(dict(image_id="A", captured_at=None, file_key="large.tif", file_sha256="{saved.sha256}", valid_share=1))
+        found = check.check_image(dict(image_id="A", platform="sentinel-1a", captured_at=None, file_key="large.tif", file_sha256="{saved.sha256}", valid_share=1))
         seconds = round(time.monotonic() - began)
         status = dict(line.split(":", 1) for line in open("/proc/self/status"))
         print(int(status["VmHWM"].split()[0]) // 1024, seconds, max(patch.length_km for patch in found.patches))

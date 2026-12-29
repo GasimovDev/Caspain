@@ -3,9 +3,10 @@
 Backend for finding oil slicks in the Caspian Sea on satellite radar, letting a person confirm
 them, forecasting where they drift and ranking what to clean up first.
 
-**Current state (3.3.0): a person decides.** A worker looks for new Sentinel-1 radar images of the watched part of
+**Current state (3.4.0): a person decides, and any radar satellite can be connected.** A worker looks for new Sentinel-1 radar images of the watched part of
 the sea every 30 minutes, stores them, and outlines dark patches that could be oil. A person looks at the picture of
-each one and answers oil, not oil or unsure. Only "oil" makes an incident. Drift forecasts and the cleanup ranking come
+each one and answers oil, not oil or unsure. Only "oil" makes an incident. The owner of another radar satellite can
+send images to the API, and they go the same way. Drift forecasts and the cleanup ranking come
 next, and paused panels answer `not_available`. The hackathon demo version is kept as the first commit, [`7ce7362`](https://github.com/GasimovDev/Caspain/tree/7ce73623a7729f465c8324a03fce98d3d988d28d).
 This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://github.com/Riad374-code/kazakh_backend).
 
@@ -14,6 +15,8 @@ This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://git
 - How step 2 was built: [`docs/superpowers/plans/2026-12-28-step-2-real-images.md`](docs/superpowers/plans/2026-12-28-step-2-real-images.md)
 - How step 3 was built, and how well the detector works: [`docs/superpowers/plans/2026-12-28-step-3-first-detector.md`](docs/superpowers/plans/2026-12-28-step-3-first-detector.md)
 - How step 4 was built: [`docs/superpowers/plans/2026-12-28-step-4-human-check.md`](docs/superpowers/plans/2026-12-28-step-4-human-check.md)
+- How another satellite was connected: [`docs/superpowers/plans/2026-12-29-connect-a-satellite.md`](docs/superpowers/plans/2026-12-29-connect-a-satellite.md)
+- How to connect a satellite: [`docs/connect-a-satellite.md`](docs/connect-a-satellite.md)
 - How to put it online: [`docs/deploy-railway.md`](docs/deploy-railway.md)
 - API contract for the frontend team: [`frontend_integ.md`](frontend_integ.md)
 
@@ -25,7 +28,7 @@ This repo continues the hackathon repo [Riad374-code/kazakh_backend](https://git
 │   ├── tests/            → automatic tests
 │   └── tools/            → scripts that are run by hand, such as the one that built the sea mask
 ├── pipeline/             → command line tool that downloads and prepares satellite data
-├── docs/                 → design, build plans and hosting guide
+├── docs/                 → design, build plans, hosting guide and the guide for a satellite's owner
 ├── Dockerfile            → image for the API and the worker
 └── frontend_integ.md     → API contract
 ```
@@ -40,7 +43,8 @@ Oil smooths the small waves, so less radar comes back and the place looks dark. 
    (a little over half of the radar signal comes back).
 3. It leaves out sea where nobody can judge: closer than 3 km to the shore, right beside land that has come out of
    the water since the sea mask was made, under ice, in wind under 2 or over 12 m/s, and in large calm areas (more
-   than half of the 12 km around is dark, or the sea sends back less than -26 dB). Places without data count too. Wind
+   than half of the 12 km around is dark, or the sea sends back less than -26 dB, the noise of Sentinel-1. Another
+   satellite can name its own limit). Places without data count too. Wind
    and ice come from NOAA's weather model for the hour of the image.
 4. It gives each patch a score from 0 to 100, which sorts them. The score is not a chance of being oil.
 
@@ -65,6 +69,17 @@ python tools/draw_check.py <image id> <folder>    # in KazakhAI_ML_Gemini/, draw
 "Confirmed" means that a person judged the radar image, not that the water was sampled. The rules are in
 [`src/review.py`](KazakhAI_ML_Gemini/src/review.py), and [step 8 of the hosting guide](docs/deploy-railway.md#8-let-people-judge-the-finds) explains how
 to set up reviewers.
+
+## Images of other satellites
+
+The owner of a radar satellite sends each image as a GeoTIFF to `POST /api/v1/images`, with a key of their own. The API
+checks it, turns it into brightness in dB on the same 40 m grid as the Sentinel-1 images, and stores only that. From
+there everything is the same. The code is in [`src/images/received.py`](KazakhAI_ML_Gemini/src/images/received.py) and
+[`api/sending.py`](KazakhAI_ML_Gemini/api/sending.py).
+
+The detector was tuned and measured on Sentinel-1 only. Images and finds of any other satellite say
+`"detector_tested": false`, and `/api/v1/satellites` counts the answers of people for each satellite. Camera images
+cannot be used.
 
 ## Two programs
 
@@ -106,6 +121,7 @@ it, new images are listed as `waiting`.
 
 - Health check: `http://localhost:8000/api/v1/health`
 - Radar images: `http://localhost:8000/api/v1/images`
+- Satellites: `http://localhost:8000/api/v1/satellites`
 - Finds that wait for a person: `http://localhost:8000/api/v1/candidates`
 - All addresses: `http://localhost:8000/api/v1`
 - Interactive docs: `http://localhost:8000/docs`
@@ -118,11 +134,13 @@ it, new images are listed as `waiting`.
 | `REFRESH_INTERVAL_SECONDS` | both | `3600` | Time between weather updates. |
 | `ADMIN_API_KEY` | API | not set | Key for the `/admin` addresses, in English letters and digits. While it is not set, they are closed. |
 | `REVIEWER_KEYS` | API | not set | The people who judge possible slicks, written `name:key,name:key`. A name has 1 to 30 letters, digits, `-` or `_`, and is public. A key has at least 20 English letters, digits or signs, without commas. While it is not set or has a mistake, nobody can answer, and the API's log says why. |
+| `SATELLITE_KEYS` | API | not set | The satellites whose owners send images, written `name:key,name:key` by the same rules. A name may not start with `sentinel-1`, and no key may also be in `REVIEWER_KEYS`. See [`docs/connect-a-satellite.md`](docs/connect-a-satellite.md). |
 | `CORS_ORIGINS` | API | `*` | Comma-separated frontend addresses. |
 | `PORT` | API | `8000` | HTTP port. Railway sets it. |
 | `CDSE_CLIENT_ID`, `CDSE_CLIENT_SECRET` | worker | not set | Copernicus login (an OAuth client). |
-| `BUCKET`, `ENDPOINT`, `REGION`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY` | worker | not set | Storage bucket for the images, S3-compatible. |
-| `IMAGE_DIR` | worker | not set | Folder for the images, for use on your own computer. Without it and without `BUCKET`, nothing is downloaded. |
+| `SENTINEL_1` | worker | `on` | `off` stops the search and the downloads of Sentinel-1 images. Then no Copernicus login is needed, and only images of other satellites are looked through. |
+| `BUCKET`, `ENDPOINT`, `REGION`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY` | both | not set | Storage bucket for the images, S3-compatible. The API needs it only to take in images of other satellites. |
+| `IMAGE_DIR` | both | not set | Folder for the images, for use on your own computer. Give both programs the same one. Without it and without `BUCKET`, no image is downloaded or taken in. |
 
 Never put keys or passwords in the repo.
 

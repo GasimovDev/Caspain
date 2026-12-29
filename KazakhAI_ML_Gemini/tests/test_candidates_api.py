@@ -47,7 +47,7 @@ def test_finds_that_wait(finds):
     assert listed(finds) == [a, b, c, d]                 # the newest image first, then the highest score
     first = finds.get("/api/v1/candidates").json()["candidates"][0]
     assert datetime.fromisoformat(first.pop("captured_at")) == PASS
-    assert first == {"patch_id": a, "image_id": "NORTH", "platform": "sentinel-1a", "centre_lat": 42.0,
+    assert first == {"patch_id": a, "image_id": "NORTH", "platform": "sentinel-1a", "detector_tested": True, "centre_lat": 42.0,
                      "centre_lon": 51.0, "area_km2": 28.0, "length_km": 26.0, "contrast_db": 3.5, "wind_ms": 4.5,
                      "score": 90, "state": "waiting", "incident_id": None}
 

@@ -8,6 +8,9 @@ keeps weather and risk fresh.
 It is a program of its own next to the API, so a slow download never slows an answer. Both
 use the same database. All its state is there, so it can be stopped at any moment, and a
 second one can run beside it.
+
+With SENTINEL_1=off it leaves Copernicus alone, and only looks through the images that others
+send to the API.
 """
 
 from __future__ import annotations
@@ -70,6 +73,9 @@ class Worker:
         self._check = check or check_image
         self._next_search = self._next_refresh = self._paused_until = datetime.min.replace(tzinfo=timezone.utc)
         self.problem: Optional[str] = None  # the last one that was reported
+        setting = os.environ.get("SENTINEL_1", "").strip().lower()
+        self.sentinel_1 = setting != "off"
+        self._wrong_setting = setting not in ("", "on", "off")
         # Copernicus may refuse everything, or fail on one image. We know which when another
         # image works: those refused before it are then to blame themselves.
         self._refused: Set[str] = set()
@@ -93,11 +99,14 @@ class Worker:
     def tick(self) -> bool:
         """Does what is due, with at most one download and one check. True if there may be more to do."""
         now = self._clock()
-        self._db.worker_alive(now)
+        self._db.worker_alive(now, self.sentinel_1)
         self._db.recover_stuck(now)
         if now >= self._next_search:
             self._next_search = now + SEARCH_EVERY
-            self._search(now)
+            if self._wrong_setting:
+                self._report("SENTINEL_1 must be on or off. Until then it counts as on.")
+            if self.sentinel_1:
+                self._search(now)
         if now >= self._next_refresh:
             self._next_refresh = now + REFRESH_EVERY
             try:
@@ -105,16 +114,17 @@ class Worker:
             except Exception as exc:
                 logger.exception("Refresh failed.")
                 self._report(f"The weather and risk refresh failed: {type(exc).__name__}")
-        downloaded = self._download_next()
+        downloaded = self.sentinel_1 and self._download_next()
         return self._check_next() or downloaded
 
     def run_period(self, start: datetime, end: datetime) -> Dict[str, int]:
         """Fetches and checks the images taken in a period, also those given up before. Counts the
         downloads by status."""
         self._db.recover_stuck(self._clock())
-        self._add(self._find(start, end))
+        if self.sentinel_1:
+            self._add(self._find(start, end))
         self._db.retry_failed(start, end)
-        while self._download_next(period=(start, end)):
+        while self.sentinel_1 and self._download_next(period=(start, end)):
             pass
         while self._check_next(period=(start, end)):
             pass
@@ -169,11 +179,7 @@ class Worker:
                 path = Path(folder) / "image.tif"
                 result = self._fetch(image, path)
                 units = result.units_spent
-                # With the checksum in the name, a second download of the image is never in the way
-                # of a first one that was saved but not noted in the database.
-                captured = image["captured_at"].astimezone(timezone.utc)
-                name = f"{image['image_id']}-{files.checksum(path)[:12]}.tif"
-                saved = files.save(path, f"radar/{captured:%Y/%m}/{name}")
+                saved = files.save(path, files.image_key(path, image["image_id"], image["captured_at"]))
         except BaseException as exc:
             return self._not_stored(image, exc, getattr(exc, "units_spent", units))
         self._note_stored(image, saved, result)
@@ -310,6 +316,8 @@ def main(arguments: Optional[List[str]] = None) -> None:
             worker.run()
         counts = worker.run_period(options.start, options.end)
         checks = db.count_checks((options.start, options.end))
+        if not worker.sentinel_1:
+            print("Sentinel-1 is switched off by SENTINEL_1, so no images were fetched.")
         for title, numbers in (("Images", counts), ("Checks", checks)):
             print(f"{title}: " + (", ".join(f"{count} {state}" for state, count in numbers.items()) or "none"))
         sys.exit(what_is_missing(counts, worker.problem, checks))

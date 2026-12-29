@@ -19,7 +19,7 @@ from rasterio.warp import transform, transform_geom
 
 from src.area.area import CRS, GRID_M, near_shore
 from src.detection.conditions import conditions_at
-from src.detection.detector import DETECTOR, STEP_M, Patch, brightness_of, find_patches
+from src.detection.detector import CALM_DB, DETECTOR, STEP_M, Patch, brightness_of, find_patches, was_tested_on
 from src.detection.picture import draw
 from src.images import files
 
@@ -67,7 +67,9 @@ def check_image(image: Dict[str, Any]) -> CheckResult:
         bounds = tuple(file.bounds)
         brightness, sea = brightness_of(file.read(1))
         wind_ms, ice_share = conditions.on_grid(bounds, STEP_M)
-        found = find_patches(brightness, sea, near_shore(bounds, STEP_M), wind_ms, ice_share, file.transform)
+        # Below this brightness the satellite sees no waves. Of others we know it only if their owner says it.
+        calm_db = CALM_DB if was_tested_on(image["platform"]) else image["noise_db"]
+        found = find_patches(brightness, sea, near_shore(bounds, STEP_M), wind_ms, ice_share, file.transform, calm_db)
         del brightness, sea, wind_ms, ice_share
         patches = _on_the_map(file, found.patches)
 

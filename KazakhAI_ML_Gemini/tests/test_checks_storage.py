@@ -62,7 +62,7 @@ def test_images_from_before_this_version_get_their_check(database_url, monkeypat
                 conn.execute("INSERT INTO images (image_id, platform, captured_at, capture_ended_at, footprint, "
                              "sea_area_km2, status, file_key, file_sha256, stored_at) VALUES "
                              "(%s, 'x', now(), now(), '{}', 1, %s, 'k', 'c', now())", (name, status))
-    assert db.migrate() == ["002_checks.sql", "003_reviews.sql"]
+    assert db.migrate() == ["002_checks.sql", "003_reviews.sql", "004_satellites.sql"]
     assert db.count_checks() == {"waiting": 1} and db.claim_check(NOW)["image_id"] == "STORED"
     db.close()
 

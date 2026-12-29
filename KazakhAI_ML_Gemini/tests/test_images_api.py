@@ -62,7 +62,7 @@ def test_stored_image(images):
     assert body["status"] == "success"
     image = body["image"]
     assert set(image) == {"image_id", "platform", "captured_at", "published_at", "stored_at", "status", "reason",
-                          "sea_area_km2", "valid_share", "checked_for_oil", "check"}
+                          "sea_area_km2", "valid_share", "checked_for_oil", "check", "detector_tested"}
     assert datetime.fromisoformat(image["captured_at"]) == DAY
     assert datetime.fromisoformat(image["stored_at"]) == NOW
     assert (image["status"], image["reason"], image["valid_share"]) == ("stored", None, 0.97)

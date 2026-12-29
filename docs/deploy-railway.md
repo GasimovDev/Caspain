@@ -55,6 +55,7 @@ Never put any of these in the repo or in a chat.
    | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}`, exactly like this. Railway puts the real address in. |
    | `ADMIN_API_KEY` | Your admin key |
    | `REVIEWER_KEYS` | The people who judge possible slicks, see step 8. You can add it later. |
+   | `SATELLITE_KEYS` | Only if another satellite sends images, see step 9. You can add it later. |
    | `CORS_ORIGINS` | The address of the frontend, for example `https://example.com`. Several are separated by commas. |
    | `REFRESH_INTERVAL_SECONDS` | Leave it out for hourly weather. If you set it, give both services the same number. |
 
@@ -74,6 +75,7 @@ Never put any of these in the repo or in a chat.
    | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
    | `CDSE_CLIENT_ID` | Client ID from Copernicus |
    | `CDSE_CLIENT_SECRET` | Client secret from Copernicus |
+   | `SENTINEL_1` | Leave it out. `off` works without Sentinel-1 and without the two Copernicus lines, see step 9. |
    | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `30`. Gives the worker time to hand back a half-finished image when it is replaced. |
 
 3. Open the bucket, then **Credentials**, then **Add to Service**, and pick `worker`. Do not choose read-only
@@ -93,6 +95,7 @@ Press **Deploy**, wait a few minutes and open `https://<your address>/api/v1/hea
 | In the answer | Should be | If not |
 | :--- | :--- | :--- |
 | `background_scheduler.status` | `active` | The worker is not running. Read its logs. |
+| `sending.status` | `not_set_up`, or `ready` after step 9 | The `api` log says what is wrong with `SATELLITE_KEYS`. |
 | `images.last_search_at` | A time in the last 30 minutes | The catalogue cannot be reached. See `images.last_error`. |
 | `images.waiting` | Goes down over the first hour | See `images.last_error`. It names a wrong login, a bucket problem, a used-up quota or a service that is away. The worker goes on by itself once that is solved. |
 | `images.failed` | 0 | These images were tried five times and given up. `/api/v1/images?status=failed` says why. Step 7 tries them again. |
@@ -185,13 +188,40 @@ An answered find leaves the list, so choose the finds first:
 3. `answered_by_two` in `/api/v1/stats` is then 20, and `two_agree` says how often they agree.
 4. Where they disagree, the later answer counts for now. Look at those finds together and answer them once more.
 
+## 9. Let another satellite send its images
+
+Only if somebody has a radar satellite of their own, or buys images from one. [`connect-a-satellite.md`](connect-a-satellite.md)
+explains everything for them. On Railway it takes two things:
+
+1. The service `api` needs the bucket too: open the bucket, then **Credentials**, then **Add to Service**, and pick
+   `api`. Do not choose read-only access.
+2. Add `SATELLITE_KEYS` to the service `api`, as in step 1 of that guide.
+
+To work without Sentinel-1, set `SENTINEL_1` to `off` in the service `worker`.
+
+**How to take an image out that was sent with a mistake**
+
+This works as long as nobody has answered about its finds. Open the database with `railway connect Postgres` (it needs the
+Railway CLI of step 7 and the program `psql` on your computer), put the ID of the image in all three lines, and run:
+
+```sql
+BEGIN;
+DELETE FROM patches WHERE image_id = '<image_id>';
+DELETE FROM image_checks WHERE image_id = '<image_id>';
+DELETE FROM images WHERE image_id = '<image_id>';
+COMMIT;
+```
+
+If somebody has answered, the database refuses it and changes nothing. Then answer `not_oil` to its finds instead, so
+that none of them counts.
+
 ## What it costs
 
 - Copernicus is free up to 10,000 processing units a month. The worker stops at 9,000 and goes on the next month.
   New images need about 6,500.
 - Railway's Hobby plan costs $5 a month and includes $5 of use. In a test the worker needed 125 MB of memory while
   waiting, up to 300 MB while storing an image and up to 600 MB for a few seconds while looking through one, and the
-  API about 125 MB. Give the worker a limit of at least 1 GB. With the database that is roughly $4 to
+  API about 140 MB, or up to 500 MB while it takes in a large image of another satellite. Give both a limit of at least 1 GB. With the database that is roughly $4 to
   $5 a month at the prices of December 2026. Files cost $0.015 per GB a month, so a year of images adds less than $1
   a month. See [Railway's prices](https://railway.com/pricing). An
   [email alert](https://docs.railway.com/pricing/cost-control) warns you before it gets expensive. A hard limit also
