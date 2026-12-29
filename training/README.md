@@ -23,6 +23,7 @@ The results are in [the plan of the AI](../docs/superpowers/plans/2026-12-29-pol
 | `fetch_photos.py` | Downloads the bands of the labelled photos from the archive of Sentinel-2 |
 | `caspian/choose.py` | Chooses the 100 windows of the Caspian and downloads them, into `caspian/windows.csv` |
 | `caspian/labels.py` | Writes our outlines of these windows, into `caspian/masks/` and `caspian/labels.csv` |
+| `caspian/make_pictures.py` | Makes a PDF and a table with which two people check these outlines. `caspian/pages.csv` says which page is which window |
 | `photos/train.py`, `photos/score.py` | Train the network for photos, and show how good it is |
 | `radar/train.py`, `radar/compare.py` | Train the network for radar images, and compare it with the fixed rules |
 | `maps/history.py`, `maps/normal.py` | Download the daily maps of two years, and work out what is normal |
